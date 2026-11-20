@@ -1,6 +1,7 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import { useAuthStore } from './auth';
+import { authApi } from '@/api/auth';
 
 describe('useAuthStore（前端会话状态）', () => {
   beforeEach(() => {
@@ -22,5 +23,45 @@ describe('useAuthStore（前端会话状态）', () => {
     auth.reset();
     expect(auth.isLoggedIn).toBe(false);
     expect(auth.loaded).toBe(false);
+  });
+
+  it('登出返回 Keycloak end_session 地址供页面跳转', async () => {
+    vi.spyOn(authApi, 'logout').mockResolvedValue({
+      endSessionUrl: 'https://sso.example.edu.cn/realms/sasu/protocol/openid-connect/logout?id_token_hint=test',
+    });
+    const auth = useAuthStore();
+    auth.$patch({
+      user: {
+        id: '1',
+        username: 't1',
+        name: 'T',
+        role: 'TEACHER',
+        mustChangePassword: false,
+      },
+      loaded: true,
+    } as never);
+
+    await expect(auth.logout()).resolves.toBe(
+      'https://sso.example.edu.cn/realms/sasu/protocol/openid-connect/logout?id_token_hint=test',
+    );
+    expect(auth.isLoggedIn).toBe(false);
+  });
+
+  it('登出 API 失败时保留登录态并抛错，避免假登出', async () => {
+    vi.spyOn(authApi, 'logout').mockRejectedValue(new Error('network'));
+    const auth = useAuthStore();
+    auth.$patch({
+      user: {
+        id: '1',
+        username: 't1',
+        name: 'T',
+        role: 'TEACHER',
+        mustChangePassword: false,
+      },
+      loaded: true,
+    } as never);
+
+    await expect(auth.logout()).rejects.toThrow('network');
+    expect(auth.isLoggedIn).toBe(true);
   });
 });
