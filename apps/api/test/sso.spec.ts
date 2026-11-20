@@ -591,14 +591,17 @@ describe('本地登录会话 TTL', () => {
     };
   }
 
-  async function loginCookie(role: Role, sessionDays = 7) {
+  async function loginCookie(role: Role, sessionDays = 7, adminFallback = false) {
     const user = localUser(role);
     const prisma = mockLocalPrisma(user);
+    const loginConfig = {
+      settings: { ...SETTINGS, adminLocalFallback: adminFallback },
+    } as SsoConfigService;
     const auth = new AuthService(
       prisma as never,
       jwt,
       { getInt: jest.fn().mockResolvedValue(sessionDays) } as never,
-      config,
+      loginConfig,
     );
     const controller = new AuthController(auth, {} as never);
     const req = { ip: '127.0.0.1', headers: {} } as never;
@@ -619,7 +622,7 @@ describe('本地登录会话 TTL', () => {
   }
 
   it('管理员本地 break-glass 会话 Cookie 为 1800 秒，JWT 同步 30 分钟', async () => {
-    const result = await loginCookie('ADMIN', 30);
+    const result = await loginCookie('ADMIN', 30, true);
 
     expect(result.options.maxAge).toBe(1800 * 1000);
     const payload = jwt.decode<{ iat: number; exp: number }>(result.token);
@@ -632,6 +635,18 @@ describe('本地登录会话 TTL', () => {
     expect(result.options.maxAge).toBe(7 * 24 * 3600 * 1000);
     const payload = jwt.decode<{ iat: number; exp: number }>(result.token);
     expect(payload.exp - payload.iat).toBe(7 * 24 * 3600);
+  });
+
+  it('管理员本地登录在 fallback=false 时一律拒绝', async () => {
+    await expect(loginCookie('ADMIN', 30, false)).rejects.toThrow(
+      '管理员本地登录未开启',
+    );
+  });
+
+  it('教师即使未绑定 person_id 也不能走本地密码', async () => {
+    await expect(loginCookie('TEACHER', 7)).rejects.toThrow(
+      '教师账号已启用统一身份认证',
+    );
   });
 });
 

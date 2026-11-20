@@ -91,13 +91,17 @@ export class AuthService {
     // 统一提示，不暴露账号是否存在（PRD AUTH-01）
     if (!user || !ok) throw ApiError.of('VALIDATION_FAILED', '账号或密码错误');
     if (user.status !== 'ACTIVE') throw ApiError.of('ACCOUNT_DISABLED');
-    if (
-      user.sasuPersonId &&
-      !(user.role === 'ADMIN' && this.ssoConfig.settings.adminLocalFallback)
-    ) {
+    // 教师/管理员一律走统一认证；仅 ADMIN 在故障手册开关打开时保留 break-glass。
+    if (user.role === 'TEACHER') {
       throw ApiError.of(
         'VALIDATION_FAILED',
-        '该账号已启用统一身份认证，请使用统一身份认证登录',
+        '教师账号已启用统一身份认证，请使用统一身份认证登录',
+      );
+    }
+    if (user.role === 'ADMIN' && !this.ssoConfig.settings.adminLocalFallback) {
+      throw ApiError.of(
+        'VALIDATION_FAILED',
+        '管理员本地登录未开启，请使用统一身份认证登录',
       );
     }
 
@@ -148,6 +152,9 @@ export class AuthService {
     this.validatePasswordStrength(newPassword);
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     if (!user) throw ApiError.of('UNAUTHORIZED');
+    if (user.sasuPersonId) {
+      throw ApiError.of('VALIDATION_FAILED', '统一认证账号无需修改站点密码');
+    }
     if (!compareSync(oldPassword, user.passwordHash)) {
       throw ApiError.of('VALIDATION_FAILED', '旧密码不正确');
     }
