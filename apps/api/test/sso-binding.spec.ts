@@ -46,7 +46,10 @@ function targetUser(overrides: Partial<UserRecord> = {}): UserRecord {
 }
 
 function auditMock() {
-  return { log: jest.fn().mockResolvedValue(undefined) };
+  return {
+    log: jest.fn().mockResolvedValue(undefined),
+    logTx: jest.fn().mockResolvedValue(undefined),
+  };
 }
 
 function transactionMock(tx: unknown) {
@@ -119,7 +122,8 @@ describe('sasu_person_id 管理端绑定', () => {
       where: { userId: target.id, revokedAt: null },
       data: { revokedAt: expect.any(Date) },
     });
-    expect(audit.log).toHaveBeenCalledWith(
+    expect(audit.logTx).toHaveBeenCalledWith(
+      tx,
       expect.objectContaining({
         actorId: 1n,
         actorRole: 'ADMIN',
@@ -299,7 +303,8 @@ describe('sasu_person_id 管理端绑定', () => {
       where: { userId: target.id, revokedAt: null },
       data: { revokedAt: expect.any(Date) },
     });
-    expect(audit.log).toHaveBeenCalledWith(
+    expect(audit.logTx).toHaveBeenCalledWith(
+      tx,
       expect.objectContaining({
         action: 'USER_SSO_UNBIND',
         before: { sasuPersonId: SUB },
@@ -317,6 +322,27 @@ describe('sasu_person_id 管理端绑定', () => {
       '10.0.0.11',
     );
     expect(login.user.role).toBe('TEACHER');
+  });
+
+  it('管理员不能给自己绑定或解绑统一认证', async () => {
+    const prisma = {
+      user: { findUnique: jest.fn() },
+      $transaction: jest.fn(),
+    };
+    const audit = auditMock();
+    const service = new UsersService(prisma as never, {} as never, audit as never);
+
+    await expect(
+      service.bindSsoPersonId({ id: 5n, role: 'ADMIN' }, 5n, SUB, '自绑定'),
+    ).rejects.toMatchObject({ code: ErrorCode.FORBIDDEN, httpStatus: 403 });
+
+    await expect(
+      service.unbindSsoPersonId({ id: 5n, role: 'ADMIN' }, 5n, '自解绑'),
+    ).rejects.toMatchObject({ code: ErrorCode.FORBIDDEN, httpStatus: 403 });
+
+    expect(prisma.user.findUnique).not.toHaveBeenCalled();
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(audit.logTx).not.toHaveBeenCalled();
   });
 
   it('列表只返回脱敏 person_id 与绑定状态', async () => {

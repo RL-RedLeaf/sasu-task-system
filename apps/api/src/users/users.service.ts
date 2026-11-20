@@ -220,6 +220,12 @@ export class UsersService {
     rawReason: string,
     meta: { ip?: string; requestId?: string; userAgent?: string } = {},
   ) {
+    if (operator.id === targetId) {
+      throw ApiError.of(
+        'FORBIDDEN',
+        '不能给自己绑定统一认证，请由另一名管理员执行并复核',
+      );
+    }
     const personId = normalizePersonId(rawPersonId);
     const reason = requireReason(rawReason);
 
@@ -255,6 +261,17 @@ export class UsersService {
           data: { revokedAt: new Date() },
         });
         revokedSessions = revoked.count;
+        await this.audit.logTx(tx, {
+          actorId: operator.id,
+          actorRole: operator.role,
+          action: 'USER_SSO_BIND',
+          targetType: 'USER',
+          targetId,
+          reason,
+          before: { sasuPersonId: null },
+          after: { sasuPersonId: personId, revokedSessions, tokenVersionBumped: true },
+          ...meta,
+        });
       });
     } catch (error) {
       if (isUniqueViolation(error)) {
@@ -263,17 +280,6 @@ export class UsersService {
       throw error;
     }
 
-    await this.audit.log({
-      actorId: operator.id,
-      actorRole: operator.role,
-      action: 'USER_SSO_BIND',
-      targetType: 'USER',
-      targetId,
-      reason,
-      before: { sasuPersonId: null },
-      after: { sasuPersonId: personId, revokedSessions, tokenVersionBumped: true },
-      ...meta,
-    });
     return {
       id: targetId.toString(),
       ssoBound: true,
@@ -292,6 +298,12 @@ export class UsersService {
     rawReason: string,
     meta: { ip?: string; requestId?: string; userAgent?: string } = {},
   ) {
+    if (operator.id === targetId) {
+      throw ApiError.of(
+        'FORBIDDEN',
+        '不能给自己解除统一认证绑定，请由另一名管理员执行并复核',
+      );
+    }
     const reason = requireReason(rawReason);
     const target = await this.prisma.user.findUnique({ where: { id: targetId } });
     if (!target) throw ApiError.of('VALIDATION_FAILED', '用户不存在');
@@ -313,18 +325,17 @@ export class UsersService {
         data: { revokedAt: new Date() },
       });
       revokedSessions = revoked.count;
-    });
-
-    await this.audit.log({
-      actorId: operator.id,
-      actorRole: operator.role,
-      action: 'USER_SSO_UNBIND',
-      targetType: 'USER',
-      targetId,
-      reason,
-      before: { sasuPersonId: target.sasuPersonId },
-      after: { sasuPersonId: null, revokedSessions, tokenVersionBumped: true },
-      ...meta,
+      await this.audit.logTx(tx, {
+        actorId: operator.id,
+        actorRole: operator.role,
+        action: 'USER_SSO_UNBIND',
+        targetType: 'USER',
+        targetId,
+        reason,
+        before: { sasuPersonId: target.sasuPersonId },
+        after: { sasuPersonId: null, revokedSessions, tokenVersionBumped: true },
+        ...meta,
+      });
     });
     return {
       id: targetId.toString(),

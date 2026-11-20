@@ -29,25 +29,35 @@ export class AuditService {
 
   async log(input: AuditInput): Promise<void> {
     try {
-      await this.prisma.auditLog.create({
-        data: {
-          actorId: input.actorId,
-          actorRole: input.actorRole,
-          action: input.action,
-          targetType: input.targetType,
-          targetId: input.targetId ?? null,
-          before: toJsonObject(input.before) ?? Prisma.JsonNull,
-          after: toJsonObject(input.after) ?? Prisma.JsonNull,
-          reason: input.reason,
-          ip: input.ip,
-          userAgent: input.userAgent?.slice(0, 255),
-          requestId: input.requestId,
-        },
-      });
+      await this.prisma.auditLog.create({ data: auditData(input) });
     } catch (error) {
       this.logger.error(`audit log failed for ${input.action}: ${String(error)}`);
     }
   }
+
+  /**
+   * 治理类操作（SSO 绑定/解绑）必须与业务在同一事务：
+   * 审计写不进去就整体回滚，不能出现“绑定成功但没有记录”。
+   */
+  async logTx(tx: Prisma.TransactionClient, input: AuditInput): Promise<void> {
+    await tx.auditLog.create({ data: auditData(input) });
+  }
+}
+
+function auditData(input: AuditInput) {
+  return {
+    actorId: input.actorId,
+    actorRole: input.actorRole,
+    action: input.action,
+    targetType: input.targetType,
+    targetId: input.targetId ?? null,
+    before: toJsonObject(input.before) ?? Prisma.JsonNull,
+    after: toJsonObject(input.after) ?? Prisma.JsonNull,
+    reason: input.reason,
+    ip: input.ip,
+    userAgent: input.userAgent?.slice(0, 255),
+    requestId: input.requestId,
+  };
 }
 
 function toJsonObject(value: unknown): Prisma.InputJsonValue | null {
