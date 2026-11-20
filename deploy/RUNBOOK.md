@@ -357,6 +357,12 @@ docker builder prune -f
 `api`；操作完成后立即改回 `false` 并再次重启。该开关只放行 `ADMIN` 的本地密码登录，
 会话上限固定 30 分钟；学生本地登录不受影响。
 
+> **首次上线 / 升级后必须执行一次**：旧版本签发的 ADMIN 本地 Cookie 仍按 7 天有效。
+> ```sql
+> UPDATE users SET token_version = token_version + 1 WHERE role = 'ADMIN';
+> ```
+> 该语句会强制所有管理员重新登录；确认 30 分钟上限对历史会话生效。
+
 ---
 
 ## 9. 备份与恢复
