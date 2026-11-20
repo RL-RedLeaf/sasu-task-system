@@ -59,11 +59,18 @@ const ALLOWED_SSO_ERRORS = new Set([
   'invalid_logout_token',
   'persona_required',
   'missing_sid',
+  'not_provisioned',
+  'account_disabled',
   'sso_failed',
 ]);
 
 function loginErrorLocation(code: string): string {
   return `/login?sso_error=${encodeURIComponent(ALLOWED_SSO_ERRORS.has(code) ? code : 'sso_failed')}`;
+}
+
+/** 业务准入失败同样回到登录页，避免浏览器直接看到 403 JSON。 */
+function forbiddenLoginCode(error: ForbiddenException): string {
+  return error.message.includes('禁用') ? 'account_disabled' : 'not_provisioned';
 }
 
 interface SsoCallbackQuery {
@@ -169,7 +176,9 @@ export class AuthController {
       );
       return res.redirect(302, '/');
     } catch (error) {
-      if (error instanceof ForbiddenException) throw error;
+      if (error instanceof ForbiddenException) {
+        return res.redirect(302, loginErrorLocation(forbiddenLoginCode(error)));
+      }
       if (error instanceof SsoFlowError) {
         return res.redirect(302, loginErrorLocation(error.code));
       }
@@ -201,9 +210,11 @@ export class AuthController {
   me(@CurrentUser() user: RequestUser) {
     return {
       id: user.id.toString(),
+      username: user.username ?? '',
       name: user.name,
       role: user.role,
       mustChangePassword: user.mustChangePassword,
+      sso: user.sso === true,
     };
   }
 

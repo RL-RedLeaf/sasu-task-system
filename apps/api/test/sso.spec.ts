@@ -757,6 +757,70 @@ describe('后端通道登出', () => {
 });
 
 describe('站点主动登出', () => {
+  it('/auth/me 返回统一认证标记，供前端隐藏本地改密入口', () => {
+    const controller = new AuthController({} as never, {} as never);
+    expect(
+      controller.me({
+        id: 7n,
+        role: 'TEACHER',
+        name: '测试教师',
+        username: SUB,
+        mustChangePassword: false,
+        sso: true,
+      }),
+    ).toEqual({
+      id: '7',
+      username: SUB,
+      name: '测试教师',
+      role: 'TEACHER',
+      mustChangePassword: false,
+      sso: true,
+    });
+  });
+
+  it('未分配 client role 时回到登录页并带 not_provisioned，不暴露 403 JSON', async () => {
+    const sso = {
+      completeLogin: jest.fn().mockRejectedValue(new ForbiddenException('未开通任务平台')),
+    };
+    const controller = new AuthController({} as never, sso as never);
+    const res = {
+      setHeader: jest.fn(),
+      clearCookie: jest.fn(),
+      redirect: jest.fn(),
+    };
+
+    await controller.ssoCallback(
+      { code: 'code-1', state: 'state-1' },
+      { headers: {}, cookies: {} } as never,
+      res as never,
+    );
+
+    expect(res.setHeader).toHaveBeenCalledWith('Cache-Control', 'no-store');
+    expect(res.redirect).toHaveBeenCalledWith(302, '/login?sso_error=not_provisioned');
+  });
+
+  it('禁用账号回登录页并带 account_disabled', async () => {
+    const sso = {
+      completeLogin: jest
+        .fn()
+        .mockRejectedValue(new ForbiddenException('账号已被禁用，请联系管理员')),
+    };
+    const controller = new AuthController({} as never, sso as never);
+    const res = {
+      setHeader: jest.fn(),
+      clearCookie: jest.fn(),
+      redirect: jest.fn(),
+    };
+
+    await controller.ssoCallback(
+      { code: 'code-1', state: 'state-1' },
+      { headers: {}, cookies: {} } as never,
+      res as never,
+    );
+
+    expect(res.redirect).toHaveBeenCalledWith(302, '/login?sso_error=account_disabled');
+  });
+
   it('登出响应禁止缓存，end_session URL 只随响应返回', async () => {
     const endSessionUrl =
       'https://sso.test/realms/sasu/protocol/openid-connect/logout?id_token_hint=%3Credacted%3E';
@@ -978,6 +1042,67 @@ describe('本地密码与 sid 守卫', () => {
 
     await expect(guard.canActivate(context)).resolves.toBe(true);
     prisma.ssoSession.findUnique.mockResolvedValue({ ...session, revokedAt: new Date() });
+    await expect(guard.canActivate(context)).rejects.toBeInstanceOf(UnauthorizedException);
+  });
+
+  it('教师没有 sid 的旧本地 JWT 也被 AuthGuard 拒绝', async () => {
+    const user = teacherUser();
+    const token = await jwt.signAsync(
+      { sub: user.id.toString(), role: user.role, tv: user.tokenVersion },
+      { expiresIn: 300 },
+    );
+    const prisma = {
+      user: { findUnique: jest.fn().mockResolvedValue(user) },
+      ssoSession: { findUnique: jest.fn() },
+    };
+    const reflector = { getAllAndOverride: jest.fn().mockReturnValue(undefined) };
+    const guard = new AuthGuard(jwt, prisma as never, reflector as never, config);
+    const req = {
+      headers: { cookie: `${COOKIE_NAME}=${encodeURIComponent(token)}` },
+      originalUrl: '/api/v1/tasks',
+      url: '/api/v1/tasks',
+    };
+    const context = {
+      switchToHttp: () => ({ getRequest: () => req }),
+      getHandler: () => function handler() {},
+      getClass: () => class Controller {},
+    } as unknown as ExecutionContext;
+
+    await expect(guard.canActivate(context)).rejects.toBeInstanceOf(UnauthorizedException);
+    expect(prisma.ssoSession.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('管理员没有 sid 且 fallback=false 时 AuthGuard 拒绝旧本地 JWT', async () => {
+    const admin = {
+      ...teacherUser(),
+      id: 12n,
+      username: 'admin01',
+      name: '测试管理员',
+      role: 'ADMIN' as const,
+      sasuPersonId: null,
+      passwordHash: hashSync('LocalPass1', 4),
+    };
+    const token = await jwt.signAsync(
+      { sub: admin.id.toString(), role: admin.role, tv: admin.tokenVersion },
+      { expiresIn: 300 },
+    );
+    const prisma = {
+      user: { findUnique: jest.fn().mockResolvedValue(admin) },
+      ssoSession: { findUnique: jest.fn() },
+    };
+    const reflector = { getAllAndOverride: jest.fn().mockReturnValue(undefined) };
+    const guard = new AuthGuard(jwt, prisma as never, reflector as never, config);
+    const req = {
+      headers: { cookie: `${COOKIE_NAME}=${encodeURIComponent(token)}` },
+      originalUrl: '/api/v1/admin/users',
+      url: '/api/v1/admin/users',
+    };
+    const context = {
+      switchToHttp: () => ({ getRequest: () => req }),
+      getHandler: () => function handler() {},
+      getClass: () => class Controller {},
+    } as unknown as ExecutionContext;
+
     await expect(guard.canActivate(context)).rejects.toBeInstanceOf(UnauthorizedException);
   });
 

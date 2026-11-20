@@ -8,6 +8,8 @@ export interface AuthUser {
   name: string;
   role: Role;
   mustChangePassword: boolean;
+  /** 已绑定统一认证（sasu_person_id 非空），不提供站点本地改密。 */
+  sso?: boolean;
 }
 
 export const authApi = {

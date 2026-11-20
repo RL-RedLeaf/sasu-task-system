@@ -75,6 +75,10 @@ router.beforeEach(async (to) => {
   if (!auth.isLoggedIn) {
     return { name: 'login', query: { redirect: to.fullPath } };
   }
+  // 统一认证账号没有站点本地密码，不允许进入改密页
+  if (to.name === 'change-password' && auth.user?.sso) {
+    return { name: 'profile' };
+  }
   // 首登强制改密：仅放行改密页（后端同样拦截，PRD AUTH-02）
   if (auth.mustChangePassword && to.name !== 'change-password' && to.name !== 'profile') {
     return { name: 'change-password' };

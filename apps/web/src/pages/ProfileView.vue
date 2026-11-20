@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { reactive, ref } from 'vue';
+import { computed, reactive, ref } from 'vue';
 import { message } from '@/composables/feedback';
 import { labelOf } from '@sasu/shared';
 import type { FormInstance } from 'ant-design-vue';
@@ -7,9 +7,11 @@ import type { Rule } from 'ant-design-vue/es/form';
 import { useAuthStore } from '@/stores/auth';
 import { authApi } from '@/api/auth';
 import { NormalizedError } from '@/api/http';
+import { passwordChangeVisible } from '@/auth/login';
 import PageHeader from '@/components/PageHeader.vue';
 
 const auth = useAuthStore();
+const canChangePassword = computed(() => passwordChangeVisible(auth.user));
 const formRef = ref<FormInstance>();
 const loading = ref(false);
 const form = reactive({ oldPassword: '', newPassword: '', confirm: '' });
@@ -62,12 +64,15 @@ async function onSubmit(): Promise<void> {
     <a-col :span="10">
       <a-card class="block" title="我的资料">
         <div class="row"><span>姓名</span><b>{{ auth.user?.name }}</b></div>
-        <div class="row"><span>学号 / 工号</span><b>{{ auth.user?.username }}</b></div>
+        <div class="row">
+          <span>{{ auth.user?.sso ? '统一认证' : '学号' }}</span>
+          <b>{{ auth.user?.sso ? '已绑定' : auth.user?.username }}</b>
+        </div>
         <div class="row"><span>角色</span><b>{{ labelOf.role(auth.user?.role) }}</b></div>
         <p class="tip">如需修改姓名、班级等信息，请联系管理员。</p>
       </a-card>
     </a-col>
-    <a-col :span="14">
+    <a-col v-if="canChangePassword" :span="14">
       <a-card class="block" title="修改密码">
         <a-form ref="formRef" :model="form" :rules="rules" layout="vertical" @submit.prevent="onSubmit">
           <a-form-item label="当前密码" name="oldPassword">
@@ -81,6 +86,11 @@ async function onSubmit(): Promise<void> {
           </a-form-item>
           <a-button type="primary" html-type="submit" :loading="loading" @click="onSubmit">修改密码</a-button>
         </a-form>
+      </a-card>
+    </a-col>
+    <a-col v-else :span="14">
+      <a-card class="block" title="密码管理">
+        <p class="tip">统一身份认证账号请在通行证修改密码，本站不保存教师/管理员密码。</p>
       </a-card>
     </a-col>
   </a-row>

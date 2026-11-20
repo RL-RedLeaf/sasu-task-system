@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { message } from '@/composables/feedback';
 import type { FormInstance } from 'ant-design-vue';
@@ -8,6 +8,7 @@ import { useAuthStore } from '@/stores/auth';
 import { NormalizedError } from '@/api/http';
 import { authApi } from '@/api/auth';
 import { ssoButtonVisible, ssoErrorMessage } from '@/auth/sso';
+import { loginPageMode, studentFormDefaultOpen } from '@/auth/login';
 
 const auth = useAuthStore();
 const route = useRoute();
@@ -15,7 +16,14 @@ const router = useRouter();
 const formRef = ref<FormInstance>();
 const loading = ref(false);
 const ssoEnabled = ref(false);
+const ssoLoaded = ref(false);
 const ssoError = ref<string | null>(null);
+const mode = loginPageMode(route.query.mode);
+const isAdminMode = mode === 'admin';
+const studentOpen = ref(false);
+const formVisible = computed(
+  () => isAdminMode || (ssoLoaded.value && (!ssoEnabled.value || studentOpen.value)),
+);
 const form = reactive({ username: '', password: '' });
 const rules: Record<string, Rule[]> = {
   username: [{ required: true, message: '请输入学号 / 工号', trigger: 'blur' }],
@@ -24,11 +32,14 @@ const rules: Record<string, Rule[]> = {
 
 onMounted(async () => {
   ssoError.value = ssoErrorMessage(route.query.sso_error);
+  if (isAdminMode) return;
   try {
     ssoEnabled.value = ssoButtonVisible(await authApi.ssoStatus());
   } catch {
     ssoEnabled.value = false;
   }
+  ssoLoaded.value = true;
+  studentOpen.value = studentFormDefaultOpen(ssoEnabled.value);
 });
 
 function onSsoLogin(): void {
@@ -67,22 +78,41 @@ async function onSubmit(): Promise<void> {
         <span class="brand-name">校园任务平台</span>
       </div>
       <a-card class="login-card">
-        <h2 class="login-title">登录</h2>
-        <p class="tip">账号由管理员分配，忘记密码请联系管理员。首次登录需修改初始密码。</p>
-        <a-alert
-          v-if="ssoError"
-          class="sso-alert"
-          type="error"
-          show-icon
-          :message="ssoError"
-        />
-        <a-button v-if="ssoEnabled" class="sso-submit" type="primary" @click="onSsoLogin">
-          统一身份认证登录
-        </a-button>
-        <a-divider v-if="ssoEnabled" plain>或使用本地账号</a-divider>
-        <a-form ref="formRef" :model="form" :rules="rules" layout="vertical" @submit.prevent="onSubmit">
-          <a-form-item label="学号 / 工号" name="username">
-            <a-input v-model:value="form.username" autocomplete="username" placeholder="学号 / 工号" />
+        <h2 class="login-title">{{ isAdminMode ? '管理员应急登录' : '登录' }}</h2>
+        <template v-if="isAdminMode">
+          <a-alert
+            class="sso-alert"
+            type="warning"
+            show-icon
+            message="仅限统一身份认证故障时使用"
+            description="需由运维临时开启 SASU_SSO_ADMIN_LOCAL_FALLBACK；应急会话最长 30 分钟。"
+          />
+        </template>
+        <template v-else>
+          <p class="tip">教师与管理员请使用统一身份认证登录；学生使用学号登录。首次登录需修改初始密码。</p>
+          <a-alert
+            v-if="ssoError"
+            class="sso-alert"
+            type="error"
+            show-icon
+            :message="ssoError"
+          />
+          <a-button v-if="ssoEnabled" class="sso-submit" type="primary" @click="onSsoLogin">
+            统一身份认证登录
+          </a-button>
+          <div v-if="ssoEnabled" class="student-toggle">
+            <a-button type="link" @click="studentOpen = !studentOpen">
+              {{ studentOpen ? '收起学生登录' : '学生登录' }}
+            </a-button>
+          </div>
+        </template>
+        <a-form v-if="formVisible" ref="formRef" :model="form" :rules="rules" layout="vertical" @submit.prevent="onSubmit">
+          <a-form-item :label="isAdminMode ? '管理员账号' : '学号'" name="username">
+            <a-input
+              v-model:value="form.username"
+              autocomplete="username"
+              :placeholder="isAdminMode ? '管理员账号' : '学号'"
+            />
           </a-form-item>
           <a-form-item label="密码" name="password">
             <a-input-password
@@ -92,7 +122,7 @@ async function onSubmit(): Promise<void> {
             />
           </a-form-item>
           <a-button class="submit" type="primary" html-type="submit" :loading="loading" @click="onSubmit">
-            登录
+            {{ isAdminMode ? '应急登录' : '学生登录' }}
           </a-button>
         </a-form>
       </a-card>
@@ -146,6 +176,10 @@ async function onSubmit(): Promise<void> {
 }
 .sso-submit {
   width: 100%;
+}
+.student-toggle {
+  text-align: center;
+  margin-top: 4px;
 }
 .submit {
   width: 100%;

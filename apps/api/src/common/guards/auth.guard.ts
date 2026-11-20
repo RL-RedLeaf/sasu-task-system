@@ -15,7 +15,10 @@ export interface RequestUser {
   id: bigint;
   role: Role;
   name: string;
+  username?: string;
   mustChangePassword: boolean;
+  /** 来自统一认证的账号（sasu_person_id 非空）；用于前端隐藏本地改密入口。 */
+  sso?: boolean;
   sid?: string;
 }
 
@@ -71,8 +74,13 @@ export class AuthGuard implements CanActivate {
     const sid = typeof payload.sid === 'string' && payload.sid ? payload.sid : undefined;
     const adminLocalFallback =
       user.role === 'ADMIN' && this.ssoConfig.settings.adminLocalFallback;
-    if (user.sasuPersonId && !sid && !adminLocalFallback) {
-      throw new UnauthorizedException('请使用统一身份认证登录');
+    if (!sid) {
+      if (user.role === 'TEACHER') {
+        throw new UnauthorizedException('教师账号请使用统一身份认证登录');
+      }
+      if (user.role === 'ADMIN' && !adminLocalFallback) {
+        throw new UnauthorizedException('管理员本地登录未开启，请使用统一身份认证登录');
+      }
     }
     if (sid) {
       const session = await this.prisma.ssoSession.findUnique({ where: { sid } });
@@ -100,7 +108,9 @@ export class AuthGuard implements CanActivate {
       id: user.id,
       role: user.role,
       name: user.name,
+      username: user.username,
       mustChangePassword: sid ? false : user.mustChangePassword,
+      sso: Boolean(user.sasuPersonId),
       sid,
     };
 
