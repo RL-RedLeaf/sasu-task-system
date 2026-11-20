@@ -3,6 +3,7 @@ import type { Response } from 'express';
 import * as ExcelJS from 'exceljs';
 import { Roles } from '../common/guards/auth.guard';
 import { PrismaService } from '../common/prisma/prisma.service';
+import { SYSTEM_ACTOR_USERNAME } from '../common/system-actor';
 
 /** 统计报表（AD-11/AD-04） */
 @Controller('admin/stats')
@@ -15,7 +16,11 @@ export class StatsController {
     const [tasksByStatus, usersByRole, settledAgg, violations, withdrawalsPending, disputesOpen, reportsOpen] =
       await Promise.all([
         this.prisma.task.groupBy({ by: ['status'], _count: true }),
-        this.prisma.user.groupBy({ by: ['role'], _count: true }),
+        this.prisma.user.groupBy({
+          by: ['role'],
+          where: { username: { not: SYSTEM_ACTOR_USERNAME } },
+          _count: true,
+        }),
         this.prisma.task.aggregate({
           where: { status: 'SETTLED' },
           _sum: { paidBaseAmount: true, paidBonusAmount: true, refundedAmount: true },

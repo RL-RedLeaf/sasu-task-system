@@ -77,6 +77,18 @@ function teacherUser(): TestUser {
   };
 }
 
+const SYSTEM_ACTOR: TestUser = {
+  id: 1n,
+  username: '__system__',
+  name: '系统',
+  role: 'ADMIN',
+  status: 'DISABLED',
+  sasuPersonId: null,
+  tokenVersion: 0,
+  mustChangePassword: false,
+  passwordHash: hashSync('unusable-system-password', 4),
+};
+
 function signJwt(
   claims: Record<string, unknown>,
   privateKey: KeyObject = keyPair.privateKey,
@@ -117,13 +129,23 @@ function mockPrisma(user: TestUser | null) {
   const prisma = {
     user: {
       findUnique: jest.fn(async ({ where }: { where: Record<string, unknown> }) => {
+        if ('username' in where && where.username === SYSTEM_ACTOR.username) {
+          return SYSTEM_ACTOR;
+        }
         if (!user) return null;
         if ('sasuPersonId' in where) return where.sasuPersonId === user.sasuPersonId ? user : null;
         if ('username' in where) return where.username === user.username ? user : null;
         if ('id' in where) return where.id === user.id ? user : null;
         return null;
       }),
-      update: jest.fn().mockResolvedValue(user),
+      create: jest.fn(),
+      update: jest.fn(async ({ data }: { data: Record<string, unknown> }) => ({
+        ...(user as TestUser),
+        ...(data.role ? { role: data.role } : {}),
+        tokenVersion:
+          (user?.tokenVersion ?? 0) +
+          ((data.tokenVersion as { increment?: number } | undefined)?.increment ?? 0),
+      })),
     },
     ssoSession: {
       upsert: jest.fn().mockResolvedValue({}),
@@ -139,9 +161,12 @@ function mockPrisma(user: TestUser | null) {
   return prisma;
 }
 
-function makeService(prisma: ReturnType<typeof mockPrisma>): SsoService {
+function makeService(
+  prisma: ReturnType<typeof mockPrisma>,
+  audit: { log: jest.Mock } = { log: jest.fn() },
+): SsoService {
   const verifier = new SsoTokenVerifierService(config);
-  return new SsoService(prisma as never, jwt, config, verifier);
+  return new SsoService(prisma as never, jwt, config, verifier, audit as never);
 }
 
 function idTokenFor(nonce: string, overrides: Record<string, unknown> = {}): string {
@@ -153,6 +178,8 @@ function idTokenFor(nonce: string, overrides: Record<string, unknown> = {}): str
     sid: 'kc-sid-1',
     nonce,
     active_persona: 'staff',
+    roles: ['task-system-teacher'],
+    name: '测试教师',
     iat: now,
     exp: now + 300,
     ...overrides,
@@ -248,14 +275,16 @@ describe('OIDC 登录', () => {
     ).rejects.toMatchObject({ code: 'invalid_id_token' });
   });
 
-  it('未知 sub 返回 403，不自动建号', async () => {
+  it('无 task-system client role 返回 403，不建号', async () => {
     const prisma = mockPrisma(null);
     const service = makeService(prisma);
     const start = await service.beginLogin();
     const authorizeUrl = new URL(start.authorizeUrl);
     const state = authorizeUrl.searchParams.get('state')!;
     const nonce = authorizeUrl.searchParams.get('nonce')!;
-    installOidcFetch(() => ({ id_token: idTokenFor(nonce) }));
+    installOidcFetch(() => ({
+      id_token: idTokenFor(nonce, { roles: ['some-other-role'] }),
+    }));
 
     await expect(
       service.completeLogin({
@@ -265,6 +294,7 @@ describe('OIDC 登录', () => {
       }),
     ).rejects.toBeInstanceOf(ForbiddenException);
     expect(prisma.ssoSession.upsert).not.toHaveBeenCalled();
+    expect(prisma.user.create).not.toHaveBeenCalled();
   });
 
   it('非 staff persona 拒绝进入教师端', async () => {
@@ -312,6 +342,224 @@ describe('OIDC 登录', () => {
       .map(String)
       .join('\n');
     expect(allLogs).not.toContain(idToken);
+  });
+});
+
+function jitPrisma() {
+  let row: TestUser | null = null;
+  let successfulCreates = 0;
+  const prisma = {
+    user: {
+      findUnique: jest.fn(async ({ where }: { where: Record<string, unknown> }) => {
+        if ('username' in where && where.username === SYSTEM_ACTOR.username) {
+          return SYSTEM_ACTOR;
+        }
+        if (!row) return null;
+        if ('sasuPersonId' in where) return where.sasuPersonId === row.sasuPersonId ? row : null;
+        if ('username' in where) return where.username === row.username ? row : null;
+        if ('id' in where) return where.id === row.id ? row : null;
+        return null;
+      }),
+      create: jest.fn(async ({ data }: { data: Record<string, unknown> }) => {
+        if (row) {
+          throw Object.assign(new Error('duplicate'), { code: 'P2002' });
+        }
+        successfulCreates += 1;
+        row = {
+          id: 42n,
+          username: String(data.username),
+          name: String(data.name),
+          role: data.role as Role,
+          status: data.status as 'ACTIVE' | 'DISABLED',
+          sasuPersonId: (data.sasuPersonId as string | null) ?? null,
+          tokenVersion: 0,
+          mustChangePassword: Boolean(data.mustChangePassword),
+          passwordHash: String(data.passwordHash),
+        };
+        return row;
+      }),
+      update: jest.fn(async ({ data }: { data: Record<string, unknown> }) => {
+        if (!row) throw new Error('no row');
+        row = {
+          ...row,
+          ...(data.role ? { role: data.role as Role } : {}),
+          tokenVersion:
+            row.tokenVersion +
+            ((data.tokenVersion as { increment?: number } | undefined)?.increment ?? 0),
+        };
+        return row;
+      }),
+    },
+    ssoSession: { upsert: jest.fn().mockResolvedValue({}) },
+    loginAttempt: {
+      count: jest.fn().mockResolvedValue(0),
+      create: jest.fn().mockResolvedValue({}),
+    },
+  };
+  return {
+    prisma,
+    row: () => row,
+    successfulCreates: () => successfulCreates,
+  };
+}
+
+describe('JIT 首次登录与角色准入', () => {
+  async function completeWithRoles(
+    service: SsoService,
+    roles: string[],
+    overrides: Record<string, unknown> = {},
+  ) {
+    const start = await service.beginLogin();
+    const url = new URL(start.authorizeUrl);
+    const state = url.searchParams.get('state')!;
+    const nonce = url.searchParams.get('nonce')!;
+    installOidcFetch(() => ({
+      id_token: idTokenFor(nonce, { roles, ...overrides }),
+    }));
+    return service.completeLogin({
+      code: 'code-1',
+      state,
+      transactionToken: start.transactionToken,
+      ip: '10.20.30.40',
+    });
+  }
+
+  it('首次 SSO 登录按 sub 建 TEACHER，username=person_id，写 JIT 审计', async () => {
+    const jit = jitPrisma();
+    const audit = { log: jest.fn() };
+    const service = makeService(jit.prisma as never, audit);
+
+    const result = await completeWithRoles(service, ['task-system-teacher']);
+
+    const created = jit.row()!;
+    expect(created).toMatchObject({
+      username: SUB,
+      name: '测试教师',
+      role: 'TEACHER',
+      status: 'ACTIVE',
+      sasuPersonId: SUB,
+      mustChangePassword: false,
+    });
+    expect(created.passwordHash).toMatch(/^\$2[aby]\$/);
+    expect(result.user.role).toBe('TEACHER');
+    expect(result.expiresInSeconds).toBe(1800);
+    expect(audit.log).toHaveBeenCalledWith(
+      expect.objectContaining({
+        actorId: SYSTEM_ACTOR.id,
+        actorRole: 'ADMIN',
+        action: 'USER_SSO_PROVISION',
+        targetType: 'USER',
+        targetId: created.id,
+        ip: '10.20.30.40',
+        after: expect.objectContaining({ sasuPersonId: SUB, role: 'TEACHER' }),
+      }),
+    );
+  });
+
+  it('第二次登录复用已有用户，不重复建号', async () => {
+    const jit = jitPrisma();
+    const service = makeService(jit.prisma as never);
+
+    const first = await completeWithRoles(service, ['task-system-teacher']);
+    const second = await completeWithRoles(service, ['task-system-teacher']);
+
+    expect(second.user.id).toBe(first.user.id);
+    expect(jit.successfulCreates()).toBe(1);
+  });
+
+  it('并发首登只落一条用户，唯一约束冲突时重查复用', async () => {
+    const jit = jitPrisma();
+    const service = makeService(jit.prisma as never);
+    const first = await service.beginLogin();
+    const second = await service.beginLogin();
+    const nonceByCode = new Map([
+      ['code-a', new URL(first.authorizeUrl).searchParams.get('nonce')!],
+      ['code-b', new URL(second.authorizeUrl).searchParams.get('nonce')!],
+    ]);
+    global.fetch = jest.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/protocol/openid-connect/certs')) return jsonResponse(JWKS);
+      const code = new URLSearchParams(String(init?.body)).get('code')!;
+      return jsonResponse({ id_token: idTokenFor(nonceByCode.get(code)!) });
+    }) as unknown as typeof fetch;
+
+    const [a, b] = await Promise.all([
+      service.completeLogin({
+        code: 'code-a',
+        state: new URL(first.authorizeUrl).searchParams.get('state')!,
+        transactionToken: first.transactionToken,
+      }),
+      service.completeLogin({
+        code: 'code-b',
+        state: new URL(second.authorizeUrl).searchParams.get('state')!,
+        transactionToken: second.transactionToken,
+      }),
+    ]);
+
+    expect(a.user.id).toBe(b.user.id);
+    expect(jit.successfulCreates()).toBe(1);
+    expect(jit.prisma.user.create).toHaveBeenCalled();
+  });
+
+  it('admin client role 建 ADMIN；角色变化在下次登录同步并写审计', async () => {
+    const jit = jitPrisma();
+    const audit = { log: jest.fn() };
+    const service = makeService(jit.prisma as never, audit);
+
+    const teacherLogin = await completeWithRoles(service, ['task-system-teacher']);
+    expect(teacherLogin.user.role).toBe('TEACHER');
+
+    const adminLogin = await completeWithRoles(service, [
+      'task-system-teacher',
+      'task-system-admin',
+    ]);
+
+    expect(adminLogin.user.role).toBe('ADMIN');
+    expect(jit.row()?.role).toBe('ADMIN');
+    expect(jit.prisma.user.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: { role: 'ADMIN', tokenVersion: { increment: 1 } },
+      }),
+    );
+    expect(audit.log).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'USER_SSO_ROLE_SYNC',
+        before: { role: 'TEACHER' },
+        after: expect.objectContaining({ role: 'ADMIN', source: 'keycloak' }),
+      }),
+    );
+  });
+
+  it('已存在的 STUDENT 账号即使 sub 命中也不提升为教师', async () => {
+    const student = { ...teacherUser(), role: 'STUDENT' as Role };
+    const prisma = mockPrisma(student);
+    const service = makeService(prisma);
+
+    await expect(
+      completeWithRoles(service, ['task-system-teacher']),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    expect(prisma.user.update).not.toHaveBeenCalled();
+  });
+
+  it('resource_access 中的 client roles 作为兼容兜底', async () => {
+    const jit = jitPrisma();
+    const service = makeService(jit.prisma as never);
+    const start = await service.beginLogin();
+    const url = new URL(start.authorizeUrl);
+    installOidcFetch(() => ({
+      id_token: idTokenFor(url.searchParams.get('nonce')!, {
+        roles: [],
+        resource_access: { 'sasu-task-system': { roles: ['task-system-admin'] } },
+      }),
+    }));
+
+    const result = await service.completeLogin({
+      code: 'code-1',
+      state: url.searchParams.get('state')!,
+      transactionToken: start.transactionToken,
+    });
+
+    expect(result.user.role).toBe('ADMIN');
   });
 });
 

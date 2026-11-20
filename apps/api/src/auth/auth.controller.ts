@@ -160,6 +160,7 @@ export class AuthController {
         code: typeof query.code === 'string' ? query.code : undefined,
         state: typeof query.state === 'string' ? query.state : undefined,
         transactionToken,
+        ip: requestMeta(req).ip,
       });
       res.cookie(
         COOKIE_NAME,

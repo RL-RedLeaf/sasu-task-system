@@ -6,9 +6,12 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
+import { genSaltSync, hashSync } from 'bcryptjs';
 import { createHash, randomBytes } from 'node:crypto';
 import type { Role as RoleType } from '@sasu/shared';
+import { AuditService } from '../common/audit/audit.service';
 import { PrismaService } from '../common/prisma/prisma.service';
+import { SYSTEM_ACTOR_USERNAME } from '../common/system-actor';
 import {
   oidcEndpoint,
   SSO_SESSION_TTL_SECONDS,
@@ -18,9 +21,14 @@ import {
 } from './sso.config';
 import { SsoFlowError } from './sso.errors';
 import { decryptIdToken, encryptIdToken } from './sso-token-crypto';
-import { SsoTokenVerifierService } from './sso-token-verifier.service';
+import {
+  SsoTokenVerifierService,
+  type IdTokenClaims,
+} from './sso-token-verifier.service';
 
 const LOGOUT_JTI_TTL_MS = 7 * 24 * 3600 * 1000;
+const CLIENT_ROLE_ADMIN = 'task-system-admin';
+const CLIENT_ROLE_TEACHER = 'task-system-teacher';
 
 interface SsoTransaction {
   purpose?: unknown;
@@ -61,7 +69,10 @@ export class SsoService {
     private readonly jwt: JwtService,
     private readonly config: SsoConfigService,
     private readonly verifier: SsoTokenVerifierService,
+    private readonly audit: AuditService,
   ) {}
+
+  private systemActorIdCache: bigint | null = null;
 
   get isEnabled(): boolean {
     return this.config.settings.enabled;
@@ -100,6 +111,7 @@ export class SsoService {
     code?: string;
     state?: string;
     transactionToken?: string;
+    ip?: string;
   }): Promise<SsoLoginResult> {
     this.assertEnabled();
 
@@ -126,17 +138,9 @@ export class SsoService {
     if (claims.active_persona !== 'staff') {
       throw new SsoFlowError('persona_required');
     }
-
-    const user = await this.prisma.user.findUnique({
-      where: { sasuPersonId: claims.sub },
-    });
-    if (
-      !user ||
-      user.status !== 'ACTIVE' ||
-      (user.role !== 'TEACHER' && user.role !== 'ADMIN')
-    ) {
-      throw new ForbiddenException('未开通统一认证');
-    }
+    const desiredRole = this.roleFromClaims(claims);
+    if (!desiredRole) throw new ForbiddenException('未开通任务平台');
+    const user = await this.resolveStaffUser(claims, desiredRole, input.ip);
 
     const now = new Date();
     const expiresAt = new Date(now.getTime() + SSO_SESSION_TTL_SECONDS * 1000);
@@ -190,6 +194,146 @@ export class SsoService {
         mustChangePassword: false,
       },
     };
+  }
+
+  /** 只从本 client 的 client roles 判定准入；admin 优先于 teacher。 */
+  private roleFromClaims(claims: IdTokenClaims): 'TEACHER' | 'ADMIN' | null {
+    const clientId = this.requireSetting(this.config.settings.clientId);
+    const roles = new Set<string>();
+
+    if (Array.isArray(claims.roles)) {
+      for (const value of claims.roles) {
+        if (typeof value === 'string') roles.add(value);
+      }
+    }
+    const resourceAccess = claims.resource_access;
+    if (isRecord(resourceAccess)) {
+      const client = resourceAccess[clientId];
+      if (isRecord(client) && Array.isArray(client.roles)) {
+        for (const value of client.roles) {
+          if (typeof value === 'string') roles.add(value);
+        }
+      }
+    }
+
+    if (roles.has(CLIENT_ROLE_ADMIN)) return 'ADMIN';
+    if (roles.has(CLIENT_ROLE_TEACHER)) return 'TEACHER';
+    return null;
+  }
+
+  /**
+   * 首次 SSO 登录自动建号（JIT）；并发冲突时按唯一约束重查复用。
+   * 已存在 STUDENT 账号即使 sub 命中也不提升为教师/管理员。
+   */
+  private async resolveStaffUser(
+    claims: IdTokenClaims,
+    desiredRole: 'TEACHER' | 'ADMIN',
+    ip?: string,
+  ) {
+    let user = await this.prisma.user.findUnique({
+      where: { sasuPersonId: claims.sub },
+    });
+
+    if (!user) {
+      try {
+        user = await this.prisma.user.create({
+          data: {
+            sasuPersonId: claims.sub,
+            username: claims.sub,
+            name: displayName(claims),
+            role: desiredRole,
+            status: 'ACTIVE',
+            mustChangePassword: false,
+            // 教师/管理员不走本地密码；写入随机不可用哈希，禁止空密码。
+            passwordHash: hashSync(randomBytes(32).toString('base64url'), genSaltSync(10)),
+          },
+        });
+        await this.audit.log({
+          actorId: await this.systemActorId(),
+          actorRole: 'ADMIN',
+          action: 'USER_SSO_PROVISION',
+          targetType: 'USER',
+          targetId: user.id,
+          reason: '首次统一认证登录自动建号（JIT）',
+          after: {
+            sasuPersonId: claims.sub,
+            username: claims.sub,
+            role: desiredRole,
+            source: 'keycloak-jit',
+          },
+          ip,
+        });
+      } catch (error) {
+        if (!isUniqueViolation(error)) throw error;
+        // 并发首登：另一个请求已建号，重查复用，不返回 500、不建第二条。
+        user = await this.prisma.user.findUnique({
+          where: { sasuPersonId: claims.sub },
+        });
+        if (!user) throw new ForbiddenException('未开通任务平台');
+      }
+    }
+
+    if (user.status !== 'ACTIVE') {
+      throw new ForbiddenException('账号已被禁用，请联系管理员');
+    }
+    if (user.role === 'STUDENT') {
+      throw new ForbiddenException('未开通任务平台');
+    }
+
+    if (user.role !== desiredRole) {
+      const beforeRole = user.role;
+      user = await this.prisma.user.update({
+        where: { id: user.id },
+        data: { role: desiredRole, tokenVersion: { increment: 1 } },
+      });
+      await this.audit.log({
+        actorId: await this.systemActorId(),
+        actorRole: 'ADMIN',
+        action: 'USER_SSO_ROLE_SYNC',
+        targetType: 'USER',
+        targetId: user.id,
+        reason: '统一认证 client role 变化，按 Keycloak 同步本地角色',
+        before: { role: beforeRole },
+        after: { role: desiredRole, source: 'keycloak' },
+        ip,
+      });
+    }
+
+    return user;
+  }
+
+  /** 保留的系统审计账号：DISABLED，不能登录；仅用于 JIT/角色同步审计的 actorId。 */
+  private async systemActorId(): Promise<bigint> {
+    if (this.systemActorIdCache) return this.systemActorIdCache;
+    const existing = await this.prisma.user.findUnique({
+      where: { username: SYSTEM_ACTOR_USERNAME },
+    });
+    if (existing) {
+      this.systemActorIdCache = existing.id;
+      return existing.id;
+    }
+    try {
+      const created = await this.prisma.user.create({
+        data: {
+          username: SYSTEM_ACTOR_USERNAME,
+          name: '系统',
+          role: 'ADMIN',
+          status: 'DISABLED',
+          mustChangePassword: false,
+          passwordHash: hashSync(randomBytes(32).toString('base64url'), genSaltSync(10)),
+        },
+      });
+      this.systemActorIdCache = created.id;
+      return created.id;
+    } catch (error) {
+      if (!isUniqueViolation(error)) throw error;
+      const again = await this.prisma.user.findUnique({
+        where: { username: SYSTEM_ACTOR_USERNAME },
+      });
+      if (!again) throw error;
+      this.systemActorIdCache = again.id;
+      return again.id;
+    }
   }
 
   async backchannelLogout(logoutToken: string): Promise<void> {
@@ -339,4 +483,18 @@ export class SsoService {
     if (!value) throw new NotFoundException('统一认证未配置');
     return value;
   }
+}
+
+function displayName(claims: IdTokenClaims): string {
+  const raw = typeof claims.name === 'string' ? claims.name.trim() : '';
+  if (raw) return raw.slice(0, 32);
+  return claims.sub.slice(0, 8);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isUniqueViolation(error: unknown): boolean {
+  return (error as { code?: unknown } | null)?.code === 'P2002';
 }

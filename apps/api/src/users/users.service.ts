@@ -3,6 +3,7 @@ import { PrismaService } from '../common/prisma/prisma.service';
 import { AuthService } from '../auth/auth.service';
 import { AuditService } from '../common/audit/audit.service';
 import { ApiError } from '../common/errors/api.error';
+import { SYSTEM_ACTOR_USERNAME } from '../common/system-actor';
 import { Role } from '@sasu/shared';
 import { Prisma } from '../generated/prisma/client';
 import * as ExcelJS from 'exceljs';
@@ -71,6 +72,7 @@ export class UsersService {
     take: number;
   }) {
     const where = {
+      username: { not: SYSTEM_ACTOR_USERNAME },
       ...(query.keyword
         ? {
             OR: [

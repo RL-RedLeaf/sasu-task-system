@@ -3,7 +3,7 @@ import { IsNotEmpty, IsString, MaxLength, MinLength } from 'class-validator';
 export class LoginDto {
   @IsString()
   @IsNotEmpty({ message: '请输入学号 / 工号' })
-  @MaxLength(32)
+  @MaxLength(64)
   username!: string;
 
   @IsString()

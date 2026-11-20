@@ -33,7 +33,7 @@ enum UserStatus {
 
 model User {
   id                 BigInt     @id @default(autoincrement())
-  username           String     @unique @db.VarChar(32) // 学号/工号，登录名
+  username           String     @unique @db.VarChar(64) // 学号/工号；JIT 教师为 person_id（UUID）
   sasuPersonId       String?    @unique @map("sasu_person_id") @db.VarChar(64) // Keycloak sub = person_id，仅管理员手工绑定
   name               String     @db.VarChar(32)
   role               Role
@@ -106,7 +106,7 @@ model SsoLogoutJti {
 
 model LoginAttempt {
   id        BigInt   @id @default(autoincrement())
-  username  String   @db.VarChar(32)
+  username  String   @db.VarChar(64)
   ip        String   @db.VarChar(64)
   success   Boolean
   createdAt DateTime @default(now()) @map("created_at") @db.DateTime(3)
