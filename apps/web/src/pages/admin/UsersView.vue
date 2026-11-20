@@ -7,6 +7,11 @@ import { UploadOutlined } from '@ant-design/icons-vue';
 import type { NormalizedError } from '@/api/http';
 import { useAuthStore } from '@/stores/auth';
 import { statsApi, usersApi, type UserRow } from '@/api/admin';
+import {
+  canManageSsoBinding,
+  createSsoBindingActions,
+  ssoBindingLabel,
+} from './users-sso';
 import PageHeader from '@/components/PageHeader.vue';
 import StatusTag from '@/components/StatusTag.vue';
 import EmptyState from '@/components/EmptyState.vue';
@@ -44,10 +49,11 @@ const columns: TableColumnsType = [
   { title: '角色', key: 'role', width: 90 },
   { title: '班级', key: 'className', width: 110 },
   { title: '状态', key: 'status', width: 80 },
+  { title: '统一认证', key: 'ssoBinding', width: 150 },
   { title: '违约次数', dataIndex: 'violationCount', key: 'violationCount', width: 80, align: 'center' },
   { title: '欠分', dataIndex: 'penaltyDebt', key: 'penaltyDebt', width: 80, align: 'center' },
   { title: '最后登录', key: 'lastLoginAt', width: 160 },
-  { title: '操作', key: 'action', width: 210, fixed: 'right' },
+  { title: '操作', key: 'action', width: 330, fixed: 'right' },
 ];
 
 const pwdColumns: TableColumnsType = [
@@ -299,6 +305,57 @@ async function resetPassword(row: UserRow): Promise<void> {
   }
 }
 
+// ---------- 统一认证绑定（仅 ADMIN） ----------
+const canManageSso = computed(() => canManageSsoBinding(auth.user?.role));
+const ssoOpen = ref(false);
+const ssoTarget = ref<UserRow | null>(null);
+const ssoLoading = ref(false);
+const ssoForm = reactive({ personId: '', reason: '' });
+const ssoActions = createSsoBindingActions({
+  bindSso: (id, personId, reason) => usersApi.bindSso(id, personId, reason),
+  unbindSso: (id, reason) => usersApi.unbindSso(id, reason),
+  refresh: () => load(),
+});
+
+function openSsoBinding(row: UserRow): void {
+  ssoTarget.value = row;
+  ssoForm.personId = '';
+  ssoForm.reason = '';
+  ssoOpen.value = true;
+}
+
+async function submitSsoBinding(): Promise<void> {
+  const row = ssoTarget.value;
+  if (!row) return;
+  if (row.ssoBound) {
+    try {
+      await confirm({
+        title: '确认解绑统一认证',
+        content: `解绑后 ${row.name}（${row.username}）将回到本地密码登录，现有 SSO 会话立即失效。确认继续吗？`,
+        icon: 'warning',
+        okText: '确认解绑',
+      });
+    } catch {
+      return;
+    }
+  }
+
+  ssoLoading.value = true;
+  try {
+    const result = row.ssoBound
+      ? await ssoActions.unbind(row.id, ssoForm.reason)
+      : await ssoActions.bind(row.id, ssoForm.personId, ssoForm.reason);
+    if (!result.ok) {
+      message.error(result.error);
+      return;
+    }
+    message.success(row.ssoBound ? '已解除统一认证绑定' : '已绑定统一认证');
+    ssoOpen.value = false;
+  } finally {
+    ssoLoading.value = false;
+  }
+}
+
 // ---------- Excel 导入 ----------
 const importOpen = ref(false);
 const importFile = ref<File | null>(null);
@@ -405,12 +462,17 @@ async function copyAllPasswords(): Promise<void> {
       :loading="loading"
       :pagination="false"
       row-key="id"
-      :scroll="{ x: 1050 }"
+      :scroll="{ x: 1200 }"
     >
       <template #bodyCell="{ column, record }">
         <template v-if="column.key === 'role'">{{ roleLabels[record.role as string] ?? record.role }}</template>
         <template v-else-if="column.key === 'className'">{{ record.className ?? '—' }}</template>
         <template v-else-if="column.key === 'status'"><StatusTag :status="record.status" /></template>
+        <template v-else-if="column.key === 'ssoBinding'">
+          <span :class="record.ssoBound ? 'sso-bound' : 'sso-unbound'">
+            {{ ssoBindingLabel(record as UserRow) }}
+          </span>
+        </template>
         <template v-else-if="column.key === 'lastLoginAt'">{{ fmtTime(record.lastLoginAt) }}</template>
         <template v-else-if="column.key === 'action'">
           <a-button type="link" size="small" class="op-link" :disabled="operatingId !== null" @click="openEdit(record as UserRow)">编辑</a-button>
@@ -445,6 +507,16 @@ async function copyAllPasswords(): Promise<void> {
             @click="resetPassword(record as UserRow)"
           >
             重置密码
+          </a-button>
+          <a-button
+            v-if="canManageSso"
+            type="link"
+            size="small"
+            class="op-link op-warning"
+            :disabled="operatingId !== null"
+            @click="openSsoBinding(record as UserRow)"
+          >
+            {{ record.ssoBound ? '解绑统一认证' : '绑定统一认证' }}
           </a-button>
         </template>
       </template>
@@ -523,6 +595,70 @@ async function copyAllPasswords(): Promise<void> {
     <template #footer>
       <a-button :disabled="editLoading" @click="closeEdit">取消</a-button>
       <a-button type="primary" :loading="editLoading" @click="submitEdit">保存</a-button>
+    </template>
+  </a-modal>
+
+  <!-- 统一认证绑定 / 解绑 -->
+  <a-modal
+    v-model:open="ssoOpen"
+    :title="ssoTarget?.ssoBound ? '解绑统一认证' : '绑定统一认证'"
+    :width="520"
+    :mask-closable="false"
+  >
+    <template v-if="ssoTarget">
+      <a-descriptions :column="1" size="small" bordered class="sso-desc">
+        <a-descriptions-item label="账号">
+          {{ ssoTarget.name }}（{{ ssoTarget.username }}）
+        </a-descriptions-item>
+        <a-descriptions-item label="当前状态">
+          {{ ssoBindingLabel(ssoTarget) }}
+        </a-descriptions-item>
+      </a-descriptions>
+
+      <a-alert
+        v-if="!ssoTarget.ssoBound"
+        type="info"
+        show-icon
+        class="mb8"
+        message="只按 Keycloak ID token 的 sub（person_id）映射；请从已核准清单复制，禁止按用户名/手机号自动匹配。"
+      />
+      <a-alert
+        v-else
+        type="warning"
+        show-icon
+        class="mb8"
+        message="解绑会立即撤销该用户全部 SSO 会话；账号回到本地密码登录，不会自动生成新密码。"
+      />
+
+      <a-form layout="vertical">
+        <a-form-item v-if="!ssoTarget.ssoBound" label="统一身份 person_id" required>
+          <a-input
+            v-model:value="ssoForm.personId"
+            placeholder="UUID，须与 Keycloak sub 完全一致"
+            allow-clear
+          />
+        </a-form-item>
+        <a-form-item :label="ssoTarget.ssoBound ? '解绑原因' : '绑定原因'" required>
+          <a-textarea
+            v-model:value="ssoForm.reason"
+            :rows="3"
+            :maxlength="255"
+            show-count
+            placeholder="记录依据（如账号清单批次、工单号），将写入审计"
+          />
+        </a-form-item>
+      </a-form>
+    </template>
+    <template #footer>
+      <a-button :disabled="ssoLoading" @click="ssoOpen = false">取消</a-button>
+      <a-button
+        type="primary"
+        :danger="ssoTarget?.ssoBound"
+        :loading="ssoLoading"
+        @click="submitSsoBinding"
+      >
+        {{ ssoTarget?.ssoBound ? '确认解绑' : '确认绑定' }}
+      </a-button>
     </template>
   </a-modal>
 
@@ -662,6 +798,17 @@ async function copyAllPasswords(): Promise<void> {
 }
 .op-warning {
   color: var(--sasu-color-warning);
+}
+.sso-bound {
+  color: var(--sasu-color-success);
+  font-size: 13px;
+}
+.sso-unbound {
+  color: var(--sasu-text-secondary);
+  font-size: 13px;
+}
+.sso-desc {
+  margin-bottom: 12px;
 }
 .drag-icon {
   font-size: 28px;

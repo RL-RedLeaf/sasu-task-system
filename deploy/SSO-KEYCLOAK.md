@@ -26,6 +26,40 @@ ID token.sub  ->  users.sasu_person_id
 - 只接受 `status=ACTIVE` 且本地角色为 `TEACHER` / `ADMIN` 的账号；找不到映射、角色不符或已禁用时返回 403「未开通统一认证」。
 - `sasu_person_id` 只能由管理员依据已核准的账号清单人工绑定；上线前需明确绑定责任人与复核流程。
 
+### 2.1 绑定 / 解绑流程（管理端）
+
+入口：`用户管理 → 统一认证 → 绑定/解绑`，仅 `ADMIN` 可见，接口为：
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| `GET` | `/api/v1/admin/users` | 列表返回 `ssoBound` 与 `sasuPersonIdMasked`（只保留 person_id 后 6 位） |
+| `PUT` | `/api/v1/admin/users/{id}/sso-binding` | 手工绑定，body `{ personId, reason }` |
+| `DELETE` | `/api/v1/admin/users/{id}/sso-binding` | 解除绑定，body `{ reason }` |
+
+绑定规则：
+
+- `personId` 必须是 UUID；服务端 `trim` 后校验，空值与非法格式直接拒绝。
+- 目标账号必须 `ACTIVE`；已绑其他 person_id、或该 person_id 已绑其他账号时返回 `409`（`SSO_BINDING_CONFLICT`），不允许静默覆盖。
+- 绑定成功后撤销该用户全部 `sso_sessions` 并 `tokenVersion + 1`，旧 `sid` 与旧本地 JWT 下一次请求即失效。
+- 解绑同样撤销全部 `sso_sessions` 并 `tokenVersion + 1`；只清除 `sasu_person_id`，不改密码、不自动生成新密码。
+- 禁止批量导入绑定、禁止按用户名/姓名/手机号自动匹配。
+
+审计字段（复用 `audit_logs`，不另建表）：
+
+| 字段 | 内容 |
+|---|---|
+| `actorId` / `actorRole` | 操作管理员 |
+| `action` | `USER_SSO_BIND` / `USER_SSO_UNBIND` |
+| `targetType` / `targetId` | `USER` / 目标账号 |
+| `before` / `after` | 旧/新 `sasuPersonId`、撤销会话数、是否 bump tokenVersion |
+| `reason` | 管理员填写的原因（必填） |
+| `ip` / `userAgent` / `requestId` | 来源 IP、UA、请求号 |
+| `createdAt` | 操作时间 |
+
+操作建议：绑定与解绑至少双人复核——一人按已核准清单发起，另一人核对 person_id 与工号/姓名后确认；
+原因字段写明清单批次或工单号。回滚方式：在管理端解绑后重新绑定正确 person_id，或直接按审计记录核对后
+重新执行绑定；不得手工改数据库绕过审计。
+
 ## 3. Keycloak client
 
 4A 仓库 `keycloak/realm/sasu-realm.json` 中的 confidential client：
@@ -153,6 +187,6 @@ access_log /var/log/nginx/access.log sasu_safe;
 
 - 真实浏览器 authorization code 回跳、跨域 Cookie、代理头与 HTTPS 行为未联调。
 - MySQL 未在本机启动，Prisma 迁移只做了 schema / 单测级验证。
-- `sasu_person_id` 的运营绑定入口尚未实现，当前需按人工流程维护。
+- `sasu_person_id` 已有管理端绑定/解绑接口与审计，但尚未在真实 MySQL + 浏览器环境做双人复核演练。
 - Keycloak 后端通道登出的实际投递、5 秒时限与管理员三种踢人动作未实测。
 - 学生端未来若迁移到 Keycloak，需要重新评审 persona、学籍号与未成年人保护边界，不能直接复用本期教师映射。
