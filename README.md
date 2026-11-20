@@ -43,6 +43,7 @@ pnpm dev            # 同时启动 web(5173) 与 api(3000)
 ## 服务器部署
 
 单机 Docker Compose 部署（阿里云轻量 2C4G / 域名与备案 / 备份恢复 / 故障排查）见 **`deploy/RUNBOOK.md`**。
+教师/管理员 Keycloak 统一认证试点（映射、环境变量、L1+L3 登出边界）见 **`deploy/SSO-KEYCLOAK.md`**。
 
 ## 常用命令
 
@@ -66,7 +67,7 @@ pnpm dev            # 同时启动 web(5173) 与 api(3000)
 sasu-task-system/
 ├─ apps/web/          # Vue 前端（student/teacher/admin 页面、路由守卫、Pinia）
 ├─ apps/api/          # NestJS 后端（auth/users/tasks/points/withdrawals/disputes/jobs…）
-│  └─ prisma/         # schema（33 表）/ migrations / seed / acceptance 脚本
+│  └─ prisma/         # schema（35 表）/ migrations / seed / acceptance 脚本
 ├─ packages/shared/   # 前后端共享：错误码、状态机枚举、DTO（ESM 产物）
 ├─ deploy/            # Dockerfile / docker-compose / nginx / backup.sh
 └─ docs/              # PRD 与参数决策记录（本地保留，不入库）
