@@ -12,6 +12,7 @@ import StatusTag from '@/components/StatusTag.vue';
 import EmptyState from '@/components/EmptyState.vue';
 import AppPagination from '@/components/AppPagination.vue';
 import type { TableColumnsType } from 'ant-design-vue';
+import { ssoBindingLabel } from './sso-binding-label';
 
 const auth = useAuthStore();
 /** 是否本人所在行：后端禁止自我禁用（users.service setStatus），前端直接藏入口 */
@@ -25,12 +26,6 @@ function errMsg(e: unknown): string {
 
 function fmtTime(value: string | null): string {
   return value ? new Date(value).toLocaleString('zh-CN') : '—';
-}
-
-/** 只读展示：JIT 账号的 person_id 只露后 6 位。 */
-function ssoBindingLabel(row: UserRow): string {
-  if (!row.ssoBound) return '未绑定';
-  return row.sasuPersonIdMasked ? `已绑定 ${row.sasuPersonIdMasked}` : '已绑定';
 }
 
 async function copyText(text: string): Promise<void> {
