@@ -10,7 +10,7 @@ import { SsoConfigService } from './sso.config';
 
 export interface LoginResult {
   token: string;
-  expiresInDays: number;
+  expiresInSeconds: number;
   user: { id: string; username: string; name: string; role: RoleType; mustChangePassword: boolean };
 }
 
@@ -18,6 +18,8 @@ const LOCK_CHECK_WINDOW_MS = 15 * 60 * 1000;
 /** 登录限流：10 次/分钟/IP（PRD §4.2） */
 const IP_RATE_LIMIT = 10;
 const IP_RATE_WINDOW_MS = 60_000;
+/** 管理员 break-glass 本地会话上限：30 分钟；学生本地登录仍按 SESSION_DAYS。 */
+export const ADMIN_LOCAL_SESSION_TTL_SECONDS = 1800;
 
 @Injectable()
 export class AuthService {
@@ -100,11 +102,18 @@ export class AuthService {
     }
 
     const sessionDays = await this.config.getInt('SESSION_DAYS', 7);
-    const token = await this.jwt.signAsync({
-      sub: user.id.toString(),
-      role: user.role,
-      tv: user.tokenVersion,
-    });
+    const ttlSeconds =
+      user.role === 'ADMIN'
+        ? ADMIN_LOCAL_SESSION_TTL_SECONDS
+        : sessionDays * 86_400;
+    const token = await this.jwt.signAsync(
+      {
+        sub: user.id.toString(),
+        role: user.role,
+        tv: user.tokenVersion,
+      },
+      { expiresIn: ttlSeconds },
+    );
 
     await this.prisma.user.update({
       where: { id: user.id },
@@ -113,7 +122,7 @@ export class AuthService {
 
     return {
       token,
-      expiresInDays: sessionDays,
+      expiresInSeconds: ttlSeconds,
       user: {
         id: user.id.toString(),
         username: user.username,

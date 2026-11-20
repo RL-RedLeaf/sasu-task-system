@@ -315,6 +315,78 @@ describe('OIDC 登录', () => {
   });
 });
 
+describe('本地登录会话 TTL', () => {
+  function localUser(role: Role): TestUser {
+    return {
+      ...teacherUser(),
+      id: 11n,
+      username: role === 'ADMIN' ? 'admin01' : 'student01',
+      name: role === 'ADMIN' ? '测试管理员' : '测试学生',
+      role,
+      sasuPersonId: null,
+      passwordHash: hashSync('LocalPass1', 4),
+    };
+  }
+
+  function mockLocalPrisma(user: TestUser) {
+    return {
+      loginAttempt: {
+        count: jest.fn().mockResolvedValue(0),
+        create: jest.fn().mockResolvedValue({}),
+      },
+      user: {
+        findUnique: jest.fn(async ({ where }: { where: Record<string, unknown> }) =>
+          'username' in where && where.username === user.username ? user : null,
+        ),
+        update: jest.fn().mockResolvedValue(user),
+      },
+    };
+  }
+
+  async function loginCookie(role: Role, sessionDays = 7) {
+    const user = localUser(role);
+    const prisma = mockLocalPrisma(user);
+    const auth = new AuthService(
+      prisma as never,
+      jwt,
+      { getInt: jest.fn().mockResolvedValue(sessionDays) } as never,
+      config,
+    );
+    const controller = new AuthController(auth, {} as never);
+    const req = { ip: '127.0.0.1', headers: {} } as never;
+    const res = { cookie: jest.fn() } as never;
+
+    const body = await controller.login(
+      { username: user.username, password: 'LocalPass1' },
+      req,
+      res,
+    );
+
+    const cookieCall = (res as unknown as { cookie: jest.Mock }).cookie.mock.calls[0];
+    return {
+      body,
+      token: cookieCall[1] as string,
+      options: cookieCall[2] as { maxAge: number },
+    };
+  }
+
+  it('管理员本地 break-glass 会话 Cookie 为 1800 秒，JWT 同步 30 分钟', async () => {
+    const result = await loginCookie('ADMIN', 30);
+
+    expect(result.options.maxAge).toBe(1800 * 1000);
+    const payload = jwt.decode<{ iat: number; exp: number }>(result.token);
+    expect(payload.exp - payload.iat).toBe(1800);
+  });
+
+  it('学生本地登录仍按 SESSION_DAYS，不受管理员 TTL 影响', async () => {
+    const result = await loginCookie('STUDENT', 7);
+
+    expect(result.options.maxAge).toBe(7 * 24 * 3600 * 1000);
+    const payload = jwt.decode<{ iat: number; exp: number }>(result.token);
+    expect(payload.exp - payload.iat).toBe(7 * 24 * 3600);
+  });
+});
+
 describe('后端通道登出', () => {
   function backchannelPrisma(user: { id: bigint } | null = null) {
     const seenJtis = new Set<string>();

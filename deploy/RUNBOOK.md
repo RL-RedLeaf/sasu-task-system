@@ -350,6 +350,13 @@ docker builder prune -f
 
 不要清理 `sasu-task-system_*` 数据卷。
 
+### 8.4 统一认证 break-glass（仅故障手册）
+
+`deploy/.env` 中的 `SASU_SSO_ADMIN_LOCAL_FALLBACK` 生产默认必须为 `false`。
+只有 Keycloak 故障、需要管理员应急进入后台时，才按故障手册临时改为 `true` 并重启
+`api`；操作完成后立即改回 `false` 并再次重启。该开关只放行 `ADMIN` 的本地密码登录，
+会话上限固定 30 分钟；学生本地登录不受影响。
+
 ---
 
 ## 9. 备份与恢复

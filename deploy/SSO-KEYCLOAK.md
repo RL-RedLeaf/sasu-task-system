@@ -57,6 +57,15 @@ ID token.sub  ->  users.sasu_person_id
 | `SASU_SSO_POST_LOGOUT_REDIRECT_URI` | 必须与 realm 的 post logout URI 一致 |
 | `SASU_SSO_ADMIN_LOCAL_FALLBACK` | 默认 `false`；仅 `ADMIN` 可用本地密码 break-glass |
 
+### 管理员 break-glass（仅故障手册临时开启）
+
+- `SASU_SSO_ADMIN_LOCAL_FALLBACK` 生产默认必须为 `false`。
+- 仅在 Keycloak 不可用、按故障手册执行应急登录时临时改为 `true`；恢复后立即改回
+  `false` 并重启 API，不得作为常态配置。
+- 管理员本地 break-glass 会话固定 **1800 秒**（Cookie `maxAge` 与 JWT `exp` 同步），
+  不适用普通本地登录的 `SESSION_DAYS`。
+- 学生本地登录不受 break-glass 开关影响，仍按 `SESSION_DAYS` 签发会话。
+
 开启前执行 Prisma 迁移：
 
 ```bash

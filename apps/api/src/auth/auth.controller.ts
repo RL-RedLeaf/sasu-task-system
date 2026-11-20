@@ -95,7 +95,7 @@ export class AuthController {
     res.cookie(
       COOKIE_NAME,
       result.token,
-      sessionCookieOptions(result.expiresInDays * 24 * 3600),
+      sessionCookieOptions(result.expiresInSeconds),
     );
     return { user: result.user };
   }
