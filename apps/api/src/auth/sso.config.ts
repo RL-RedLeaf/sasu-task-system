@@ -13,11 +13,11 @@ export interface SsoSettings {
   issuer: string | null;
   clientId: string | null;
   clientSecret: string | null;
+  /** 独立于 JWT_SECRET；仅用于 id_token 的 AES-256-GCM 加密。 */
+  idTokenKey: string | null;
   redirectUri: string | null;
   postLogoutRedirectUri: string | null;
   adminLocalFallback: boolean;
-  /** 仅用于服务端加密 id_token；不会进入前端或日志。 */
-  jwtSecret: string;
 }
 
 export function ssoSettingsFromEnv(env: Env): SsoSettings {
@@ -26,10 +26,10 @@ export function ssoSettingsFromEnv(env: Env): SsoSettings {
     issuer: env.SASU_SSO_ISSUER,
     clientId: env.SASU_SSO_CLIENT_ID,
     clientSecret: env.SASU_SSO_CLIENT_SECRET,
+    idTokenKey: env.SASU_SSO_ID_TOKEN_KEY,
     redirectUri: env.SASU_SSO_REDIRECT_URI,
     postLogoutRedirectUri: env.SASU_SSO_POST_LOGOUT_REDIRECT_URI,
     adminLocalFallback: env.SASU_SSO_ADMIN_LOCAL_FALLBACK,
-    jwtSecret: env.JWT_SECRET,
   };
 }
 

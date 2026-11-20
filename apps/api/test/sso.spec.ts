@@ -26,6 +26,8 @@ import { SsoTokenVerifierService } from '../src/auth/sso-token-verifier.service'
 import { AuthGuard, COOKIE_NAME } from '../src/common/guards/auth.guard';
 
 const JWT_SECRET = 'test-jwt-secret-that-is-longer-than-32-bytes';
+const ID_TOKEN_KEY = 'test-id-token-key-that-is-longer-than-32-bytes';
+const OTHER_ID_TOKEN_KEY = 'other-id-token-key-that-is-longer-than-32-bytes';
 const SUB = '0193f100-0000-7000-8000-000000000001';
 const BACKCHANNEL_EVENT = 'http://schemas.openid.net/event/backchannel-logout';
 
@@ -34,10 +36,10 @@ const SETTINGS: SsoSettings = {
   issuer: 'https://sso.test/realms/sasu',
   clientId: 'sasu-task-system',
   clientSecret: 'test-client-secret',
+  idTokenKey: ID_TOKEN_KEY,
   redirectUri: 'https://tasks.test/api/v1/auth/sso/callback',
   postLogoutRedirectUri: 'https://tasks.test/login',
   adminLocalFallback: false,
-  jwtSecret: JWT_SECRET,
 };
 
 const config = { settings: SETTINGS } as SsoConfigService;
@@ -207,7 +209,7 @@ describe('OIDC 登录', () => {
 
     const upsertArgs = (prisma.ssoSession.upsert as jest.Mock).mock.calls[0][0];
     expect(upsertArgs.create.idTokenEncrypted).not.toContain(idToken);
-    expect(decryptIdToken(upsertArgs.create.idTokenEncrypted, JWT_SECRET)).toBe(idToken);
+    expect(decryptIdToken(upsertArgs.create.idTokenEncrypted, ID_TOKEN_KEY)).toBe(idToken);
     const tokenRequest = String((fetchMock.mock.calls[0][1] as RequestInit).body);
     expect(tokenRequest).toContain('code_verifier=');
     expect(tokenRequest).not.toContain(JWT_SECRET);
@@ -425,7 +427,7 @@ describe('站点主动登出', () => {
       id: 1n,
       sid: 'kc-sid-1',
       userId: 7n,
-      idTokenEncrypted: encryptIdToken(idToken, JWT_SECRET),
+      idTokenEncrypted: encryptIdToken(idToken, ID_TOKEN_KEY),
       expiresAt: new Date(Date.now() + 60_000),
       revokedAt: null,
     };
@@ -450,6 +452,37 @@ describe('站点主动登出', () => {
     );
   });
 
+  it('ID token key 轮换后解密失败仍撤销本地会话并降级登出', async () => {
+    const idToken = idTokenFor('nonce-before-key-rotation');
+    const session = {
+      id: 1n,
+      sid: 'kc-sid-1',
+      userId: 7n,
+      idTokenEncrypted: encryptIdToken(idToken, OTHER_ID_TOKEN_KEY),
+      expiresAt: new Date(Date.now() + 60_000),
+      revokedAt: null,
+    };
+    const prisma = {
+      ssoSession: {
+        findUnique: jest.fn().mockResolvedValue(session),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+    };
+    const service = makeService(prisma as never);
+
+    const result = await service.logout(7n, 'kc-sid-1');
+    expect(prisma.ssoSession.updateMany).toHaveBeenCalledWith({
+      where: { id: session.id, revokedAt: null },
+      data: { revokedAt: expect.any(Date) },
+    });
+    const logoutUrl = new URL(result.endSessionUrl!);
+    expect(logoutUrl.searchParams.has('id_token_hint')).toBe(false);
+    expect(logoutUrl.searchParams.get('client_id')).toBe(SETTINGS.clientId);
+    expect(logoutUrl.searchParams.get('post_logout_redirect_uri')).toBe(
+      SETTINGS.postLogoutRedirectUri,
+    );
+  });
+
   it('sid 不属于当前用户时不撤销他人会话', async () => {
     const prisma = {
       ssoSession: {
@@ -468,6 +501,21 @@ describe('站点主动登出', () => {
       endSessionUrl: null,
     });
     expect(prisma.ssoSession.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('ID token 加密', () => {
+  it('独立 key 可完成 AES-256-GCM 加解密往返', () => {
+    const token = idTokenFor('nonce-for-crypto');
+    const encrypted = encryptIdToken(token, ID_TOKEN_KEY);
+    expect(encrypted.startsWith('v1.')).toBe(true);
+    expect(encrypted).not.toContain(token);
+    expect(decryptIdToken(encrypted, ID_TOKEN_KEY)).toBe(token);
+  });
+
+  it('错误 key 无法解密', () => {
+    const encrypted = encryptIdToken('id-token-value', ID_TOKEN_KEY);
+    expect(() => decryptIdToken(encrypted, OTHER_ID_TOKEN_KEY)).toThrow();
   });
 });
 

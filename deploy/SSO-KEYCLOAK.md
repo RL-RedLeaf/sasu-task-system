@@ -52,6 +52,7 @@ ID token.sub  ->  users.sasu_person_id
 | `SASU_SSO_ISSUER` | Keycloak realm issuer，例如 `https://sso.example.edu.cn/realms/sasu` |
 | `SASU_SSO_CLIENT_ID` | `sasu-task-system` |
 | `SASU_SSO_CLIENT_SECRET` | confidential client secret，仅服务端注入 |
+| `SASU_SSO_ID_TOKEN_KEY` | 独立于 `JWT_SECRET` 的随机串，至少 32 字节；仅用于加密 `id_token` |
 | `SASU_SSO_REDIRECT_URI` | 必须与 realm 登记值逐字符一致 |
 | `SASU_SSO_POST_LOGOUT_REDIRECT_URI` | 必须与 realm 的 post logout URI 一致 |
 | `SASU_SSO_ADMIN_LOCAL_FALLBACK` | 默认 `false`；仅 `ADMIN` 可用本地密码 break-glass |
@@ -64,6 +65,11 @@ pnpm db:migrate
 ```
 
 迁移只新增 `users.sasu_person_id`、`sso_sessions`、`sso_logout_jtis`，不改写既有账号。
+
+`SASU_SSO_ID_TOKEN_KEY` 与 `JWT_SECRET` 必须使用不同密钥。轮换后会无法解密轮换前
+存入的 `sso_sessions.id_token_encrypted`；此时本地会话仍会撤销，但 Keycloak
+end-session 会降级为 `client_id + post_logout_redirect_uri`（无 `id_token_hint`）。
+因此轮换不会影响 L1 本地登出，但旧会话的 Keycloak 主动登出提示会退化。
 
 ## 5. HTTP 端点
 

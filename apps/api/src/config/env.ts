@@ -17,6 +17,7 @@ export interface Env {
   SASU_SSO_ISSUER: string | null;
   SASU_SSO_CLIENT_ID: string | null;
   SASU_SSO_CLIENT_SECRET: string | null;
+  SASU_SSO_ID_TOKEN_KEY: string | null;
   SASU_SSO_REDIRECT_URI: string | null;
   SASU_SSO_POST_LOGOUT_REDIRECT_URI: string | null;
   SASU_SSO_ADMIN_LOCAL_FALLBACK: boolean;
@@ -112,6 +113,13 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
   const ssoIssuer = httpUrl(source, 'SASU_SSO_ISSUER', problems, true);
   const ssoClientId = text(source, 'SASU_SSO_CLIENT_ID');
   const ssoClientSecret = text(source, 'SASU_SSO_CLIENT_SECRET');
+  const ssoIdTokenKey = text(source, 'SASU_SSO_ID_TOKEN_KEY');
+  if (
+    ssoIdTokenKey &&
+    Buffer.byteLength(ssoIdTokenKey, 'utf8') < 32
+  ) {
+    problems.push('SASU_SSO_ID_TOKEN_KEY 长度不足 32 字节');
+  }
   const ssoRedirectUri = httpUrl(source, 'SASU_SSO_REDIRECT_URI', problems);
   const ssoPostLogoutRedirectUri = httpUrl(
     source,
@@ -122,6 +130,7 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
     if (!ssoIssuer) problems.push('启用统一认证时缺少 SASU_SSO_ISSUER');
     if (!ssoClientId) problems.push('启用统一认证时缺少 SASU_SSO_CLIENT_ID');
     if (!ssoClientSecret) problems.push('启用统一认证时缺少 SASU_SSO_CLIENT_SECRET');
+    if (!ssoIdTokenKey) problems.push('启用统一认证时缺少 SASU_SSO_ID_TOKEN_KEY');
     if (!ssoRedirectUri) problems.push('启用统一认证时缺少 SASU_SSO_REDIRECT_URI');
     if (!ssoPostLogoutRedirectUri) {
       problems.push('启用统一认证时缺少 SASU_SSO_POST_LOGOUT_REDIRECT_URI');
@@ -153,6 +162,7 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
     SASU_SSO_ISSUER: ssoIssuer,
     SASU_SSO_CLIENT_ID: ssoClientId,
     SASU_SSO_CLIENT_SECRET: ssoClientSecret,
+    SASU_SSO_ID_TOKEN_KEY: ssoIdTokenKey,
     SASU_SSO_REDIRECT_URI: ssoRedirectUri,
     SASU_SSO_POST_LOGOUT_REDIRECT_URI: ssoPostLogoutRedirectUri,
     SASU_SSO_ADMIN_LOCAL_FALLBACK: ssoAdminLocalFallback,

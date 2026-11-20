@@ -140,9 +140,10 @@ export class SsoService {
 
     const now = new Date();
     const expiresAt = new Date(now.getTime() + SSO_SESSION_TTL_SECONDS * 1000);
+    const idTokenKey = this.requireSetting(this.config.settings.idTokenKey);
     const idTokenEncrypted = encryptIdToken(
       idToken,
-      this.config.settings.jwtSecret,
+      idTokenKey,
     );
 
     await this.prisma.ssoSession.upsert({
@@ -252,11 +253,12 @@ export class SsoService {
     });
 
     let idToken: string | null = null;
-    if (session.idTokenEncrypted) {
+    const idTokenKey = this.config.settings.idTokenKey;
+    if (session.idTokenEncrypted && idTokenKey) {
       try {
         idToken = decryptIdToken(
           session.idTokenEncrypted,
-          this.config.settings.jwtSecret,
+          idTokenKey,
         );
       } catch {
         // 无法解密时仍完成本地撤销；end_session 退化为 client_id + 回跳地址。
