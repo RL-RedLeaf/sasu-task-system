@@ -1,13 +1,11 @@
 import {
   Body,
   Controller,
-  Delete,
   Get,
   HttpCode,
   Param,
   Patch,
   Post,
-  Put,
   Query,
   Req,
   Res,
@@ -24,7 +22,6 @@ import { AuditService } from '../common/audit/audit.service';
 import { Roles } from '../common/guards/auth.guard';
 import { CurrentUser, requestMeta, type RequestUser } from '../common/guards/current-user.decorator';
 import { parsePage } from '../common/http/pagination';
-import { ApiError } from '../common/errors/api.error';
 import { PrismaService } from '../common/prisma/prisma.service';
 
 export class CreateUserDto {
@@ -46,23 +43,9 @@ export class SetStatusDto {
   @IsOptional() @IsString() @MaxLength(255) reason?: string;
 }
 
-export class BindSsoDto {
-  @IsString() @IsNotEmpty() @MaxLength(64) personId!: string;
-  @IsString() @IsNotEmpty() @MaxLength(255) reason!: string;
-}
-
-export class UnbindSsoDto {
-  @IsString() @IsNotEmpty() @MaxLength(255) reason!: string;
-}
-
 interface UploadedExcel {
   buffer: Buffer;
   originalname: string;
-}
-
-function parseUserId(raw: string): bigint {
-  if (!/^\d+$/.test(raw)) throw ApiError.of('VALIDATION_FAILED', '用户 ID 无效');
-  return BigInt(raw);
 }
 
 @Controller('admin/users')
@@ -148,46 +131,6 @@ export class AdminUsersController {
       ...requestMeta(req),
     });
     return { initialPassword: initial };
-  }
-
-  /** 手工绑定 Keycloak person_id（= ID token sub）；仅 ADMIN，禁止批量/自动匹配。 */
-  @Put(':id/sso-binding')
-  async bindSsoBinding(
-    @CurrentUser() operator: RequestUser,
-    @Param('id') id: string,
-    @Body() dto: BindSsoDto,
-    @Req() req: Request,
-  ) {
-    return this.users.bindSsoPersonId(
-      { id: operator.id, role: operator.role },
-      parseUserId(id),
-      dto.personId,
-      dto.reason,
-      {
-        ...requestMeta(req),
-        userAgent: req.headers['user-agent'] as string | undefined,
-      },
-    );
-  }
-
-  /** 解除统一身份绑定并撤销该用户全部 SSO 会话；不重置密码。 */
-  @HttpCode(200)
-  @Delete(':id/sso-binding')
-  async unbindSsoBinding(
-    @CurrentUser() operator: RequestUser,
-    @Param('id') id: string,
-    @Body() dto: UnbindSsoDto,
-    @Req() req: Request,
-  ) {
-    return this.users.unbindSsoPersonId(
-      { id: operator.id, role: operator.role },
-      parseUserId(id),
-      dto.reason,
-      {
-        ...requestMeta(req),
-        userAgent: req.headers['user-agent'] as string | undefined,
-      },
-    );
   }
 
   @HttpCode(200)

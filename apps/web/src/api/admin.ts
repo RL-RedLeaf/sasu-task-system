@@ -37,30 +37,6 @@ export const usersApi = {
   resetPassword(id: string): Promise<{ initialPassword: string }> {
     return request({ method: 'POST', url: `/admin/users/${id}/reset-password` });
   },
-  bindSso(id: string, personId: string, reason: string): Promise<{
-    id: string;
-    ssoBound: boolean;
-    sasuPersonIdMasked: string | null;
-    revokedSessions: number;
-  }> {
-    return request({
-      method: 'PUT',
-      url: `/admin/users/${id}/sso-binding`,
-      data: { personId, reason },
-    });
-  },
-  unbindSso(id: string, reason: string): Promise<{
-    id: string;
-    ssoBound: boolean;
-    sasuPersonIdMasked: null;
-    revokedSessions: number;
-  }> {
-    return request({
-      method: 'DELETE',
-      url: `/admin/users/${id}/sso-binding`,
-      data: { reason },
-    });
-  },
   async import(file: File): Promise<{
     batchId: string;
     totalRows: number;

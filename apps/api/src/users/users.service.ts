@@ -5,36 +5,11 @@ import { AuditService } from '../common/audit/audit.service';
 import { ApiError } from '../common/errors/api.error';
 import { SYSTEM_ACTOR_USERNAME } from '../common/system-actor';
 import { Role } from '@sasu/shared';
-import { Prisma } from '../generated/prisma/client';
 import * as ExcelJS from 'exceljs';
-
-const PERSON_ID_PATTERN =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** 列表只展示脱敏值：保留 person_id 后 6 位，避免把内部身份锚点全量下发。 */
 export function maskSasuPersonId(personId: string | null): string | null {
   return personId ? `******${personId.slice(-6)}` : null;
-}
-
-function normalizePersonId(raw: string): string {
-  const personId = raw.trim();
-  if (!personId) throw ApiError.of('VALIDATION_FAILED', '统一身份标识不能为空');
-  if (!PERSON_ID_PATTERN.test(personId)) {
-    throw ApiError.of('VALIDATION_FAILED', '统一身份标识必须是 UUID 格式');
-  }
-  return personId;
-}
-
-function requireReason(raw: string): string {
-  const reason = raw.trim();
-  if (!reason) throw ApiError.of('VALIDATION_FAILED', '请填写操作原因');
-  return reason;
-}
-
-function isUniqueViolation(error: unknown): boolean {
-  return (
-    error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002'
-  );
 }
 
 export interface ImportRowResult {
@@ -209,142 +184,6 @@ export class UsersService {
       ...meta,
     });
     return {};
-  }
-
-  /**
-   * 管理员手工绑定 Keycloak person_id（= ID token sub）。
-   * 只接受人工指定的单个账号与单个 person_id；不做任何自动匹配或批量绑定。
-   */
-  async bindSsoPersonId(
-    operator: { id: bigint; role: Role },
-    targetId: bigint,
-    rawPersonId: string,
-    rawReason: string,
-    meta: { ip?: string; requestId?: string; userAgent?: string } = {},
-  ) {
-    if (operator.id === targetId) {
-      throw ApiError.of(
-        'FORBIDDEN',
-        '不能给自己绑定统一认证，请由另一名管理员执行并复核',
-      );
-    }
-    const personId = normalizePersonId(rawPersonId);
-    const reason = requireReason(rawReason);
-
-    const target = await this.prisma.user.findUnique({ where: { id: targetId } });
-    if (!target) throw ApiError.of('VALIDATION_FAILED', '用户不存在');
-    if (target.status !== 'ACTIVE') {
-      throw ApiError.of('VALIDATION_FAILED', '只有 ACTIVE 账号可以绑定统一身份');
-    }
-    if (target.sasuPersonId) {
-      throw ApiError.of(
-        'SSO_BINDING_CONFLICT',
-        '该用户已绑定统一身份；如需变更请先解绑，不允许静默覆盖',
-      );
-    }
-    const occupied = await this.prisma.user.findUnique({ where: { sasuPersonId: personId } });
-    if (occupied) {
-      throw ApiError.of('SSO_BINDING_CONFLICT', '该统一身份已绑定其他账号，请先核实');
-    }
-
-    let revokedSessions = 0;
-    try {
-      await this.prisma.$transaction(async (tx) => {
-        const updated = await tx.user.updateMany({
-          where: { id: targetId, status: 'ACTIVE', sasuPersonId: null },
-          data: { sasuPersonId: personId, tokenVersion: { increment: 1 } },
-        });
-        if (updated.count !== 1) {
-          throw ApiError.of('SSO_BINDING_CONFLICT', '账号状态已变化，请刷新后重试');
-        }
-        // 绑定关系变化后，旧 sid 不得继续沿用旧映射。
-        const revoked = await tx.ssoSession.updateMany({
-          where: { userId: targetId, revokedAt: null },
-          data: { revokedAt: new Date() },
-        });
-        revokedSessions = revoked.count;
-        await this.audit.logTx(tx, {
-          actorId: operator.id,
-          actorRole: operator.role,
-          action: 'USER_SSO_BIND',
-          targetType: 'USER',
-          targetId,
-          reason,
-          before: { sasuPersonId: null },
-          after: { sasuPersonId: personId, revokedSessions, tokenVersionBumped: true },
-          ...meta,
-        });
-      });
-    } catch (error) {
-      if (isUniqueViolation(error)) {
-        throw ApiError.of('SSO_BINDING_CONFLICT', '该统一身份已绑定其他账号，请先核实');
-      }
-      throw error;
-    }
-
-    return {
-      id: targetId.toString(),
-      ssoBound: true,
-      sasuPersonIdMasked: maskSasuPersonId(personId),
-      revokedSessions,
-    };
-  }
-
-  /**
-   * 解除统一身份绑定：清除映射、撤销全部 SSO 会话并 bump tokenVersion。
-   * 不生成新密码；账号回到本地密码登录（依赖已有的 password_hash）。
-   */
-  async unbindSsoPersonId(
-    operator: { id: bigint; role: Role },
-    targetId: bigint,
-    rawReason: string,
-    meta: { ip?: string; requestId?: string; userAgent?: string } = {},
-  ) {
-    if (operator.id === targetId) {
-      throw ApiError.of(
-        'FORBIDDEN',
-        '不能给自己解除统一认证绑定，请由另一名管理员执行并复核',
-      );
-    }
-    const reason = requireReason(rawReason);
-    const target = await this.prisma.user.findUnique({ where: { id: targetId } });
-    if (!target) throw ApiError.of('VALIDATION_FAILED', '用户不存在');
-    if (!target.sasuPersonId) {
-      throw ApiError.of('SSO_BINDING_CONFLICT', '该用户尚未绑定统一身份');
-    }
-
-    let revokedSessions = 0;
-    await this.prisma.$transaction(async (tx) => {
-      const updated = await tx.user.updateMany({
-        where: { id: targetId, sasuPersonId: { not: null } },
-        data: { sasuPersonId: null, tokenVersion: { increment: 1 } },
-      });
-      if (updated.count !== 1) {
-        throw ApiError.of('SSO_BINDING_CONFLICT', '绑定状态已变化，请刷新后重试');
-      }
-      const revoked = await tx.ssoSession.updateMany({
-        where: { userId: targetId, revokedAt: null },
-        data: { revokedAt: new Date() },
-      });
-      revokedSessions = revoked.count;
-      await this.audit.logTx(tx, {
-        actorId: operator.id,
-        actorRole: operator.role,
-        action: 'USER_SSO_UNBIND',
-        targetType: 'USER',
-        targetId,
-        reason,
-        before: { sasuPersonId: target.sasuPersonId },
-        after: { sasuPersonId: null, revokedSessions, tokenVersionBumped: true },
-        ...meta,
-      });
-    });
-    return {
-      id: targetId.toString(),
-      ssoBound: false,
-      sasuPersonIdMasked: null,
-      revokedSessions,
-    };
   }
 
   async import(
