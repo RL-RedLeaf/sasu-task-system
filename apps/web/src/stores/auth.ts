@@ -3,6 +3,7 @@ import { defineStore } from 'pinia';
 import { Role, type Role as RoleType } from '@sasu/shared';
 import { authApi, type AuthUser } from '@/api/auth';
 import { http } from '@/api/http';
+import { safeEndSessionUrl } from '@/auth/sso';
 
 /**
  * 认证状态：登录写 httpOnly Cookie（服务端），这里只维护用户信息。
@@ -33,14 +34,11 @@ export const useAuthStore = defineStore('auth', () => {
     return user.value;
   }
 
-  async function logout(): Promise<void> {
-    try {
-      await authApi.logout();
-    } catch {
-      // 忽略：本地清理即可
-    }
+  async function logout(): Promise<string | null> {
+    const { endSessionUrl } = await authApi.logout();
     user.value = null;
     http.defaults.headers.common = {};
+    return safeEndSessionUrl(endSessionUrl);
   }
 
   function reset(): void {

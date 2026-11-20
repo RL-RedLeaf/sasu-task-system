@@ -34,6 +34,7 @@ enum UserStatus {
 model User {
   id                 BigInt     @id @default(autoincrement())
   username           String     @unique @db.VarChar(32) // 学号/工号，登录名
+  sasuPersonId       String?    @unique @map("sasu_person_id") @db.VarChar(64) // Keycloak sub = person_id，仅管理员手工绑定
   name               String     @db.VarChar(32)
   role               Role
   className          String?    @map("class_name") @db.VarChar(64) // 班级/部门
@@ -70,8 +71,37 @@ model User {
   audits               AuditLog[]          @relation("AuditActor")
   systemConfigUpdates  SystemConfig[]      @relation("ConfigUpdater")
   disputeEvidence      DisputeEvidence[]
+  ssoSessions          SsoSession[]
 
   @@map("users")
+}
+
+/// 站点侧短会话：Keycloak 仍为唯一会话权威；该表只用于按 sid 精确撤销本地票据。
+model SsoSession {
+  id               BigInt    @id @default(autoincrement())
+  sid              String    @unique @db.VarChar(128)
+  userId           BigInt    @map("user_id")
+  idTokenEncrypted String?   @map("id_token_encrypted") @db.Text
+  createdAt        DateTime  @default(now()) @map("created_at") @db.DateTime(3)
+  expiresAt        DateTime  @map("expires_at") @db.DateTime(3)
+  revokedAt        DateTime? @map("revoked_at") @db.DateTime(3)
+  lastSeenAt       DateTime  @default(now()) @map("last_seen_at") @db.DateTime(3)
+  user             User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, revokedAt])
+  @@index([expiresAt])
+  @@map("sso_sessions")
+}
+
+/// 后端通道登出的 jti 幂等回执；只存随机标识，不存 logout_token。
+model SsoLogoutJti {
+  id        BigInt   @id @default(autoincrement())
+  jti       String   @unique @db.VarChar(255)
+  createdAt DateTime @default(now()) @map("created_at") @db.DateTime(3)
+  expiresAt DateTime @map("expires_at") @db.DateTime(3)
+
+  @@index([expiresAt])
+  @@map("sso_logout_jtis")
 }
 
 model LoginAttempt {

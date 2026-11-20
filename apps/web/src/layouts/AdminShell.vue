@@ -23,6 +23,9 @@ import {
 import { labelOf } from '@sasu/shared';
 import { useAuthStore } from '@/stores/auth';
 import { useNotificationStore } from '@/stores/notification';
+import { logoutNavigation } from '@/auth/sso';
+import { message } from '@/composables/feedback';
+import type { NormalizedError } from '@/api/http';
 
 /** 管理 / 教师端布局：白色侧边栏 + 顶栏（页标题 + 通知 + 用户）。 */
 interface MenuItem {
@@ -108,9 +111,16 @@ const pageTitle = computed(() => (route.meta.title as string) ?? '');
 const selectedKeys = computed(() => [String(route.name)]);
 
 async function onLogout(): Promise<void> {
-  await auth.logout();
-  notify.stopPolling();
-  void router.push('/login');
+  try {
+    const endSessionUrl = await auth.logout();
+    notify.stopPolling();
+    const target = logoutNavigation(endSessionUrl);
+    if (target.kind === 'replace') window.location.replace(target.url);
+    else void router.push(target.path);
+  } catch (error) {
+    const err = error as NormalizedError;
+    message.error(err.friendlyMessage ?? '退出失败，请稍后重试');
+  }
 }
 
 /** 小屏（<lg，即 <992px，与 sider breakpoint="lg" 一致）跳转后自动收起侧栏。 */

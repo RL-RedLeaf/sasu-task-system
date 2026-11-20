@@ -1,22 +1,39 @@
 <script setup lang="ts">
-import { reactive, ref } from 'vue';
+import { onMounted, reactive, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { message } from '@/composables/feedback';
 import type { FormInstance } from 'ant-design-vue';
 import type { Rule } from 'ant-design-vue/es/form';
 import { useAuthStore } from '@/stores/auth';
 import { NormalizedError } from '@/api/http';
+import { authApi } from '@/api/auth';
+import { ssoButtonVisible, ssoErrorMessage } from '@/auth/sso';
 
 const auth = useAuthStore();
 const route = useRoute();
 const router = useRouter();
 const formRef = ref<FormInstance>();
 const loading = ref(false);
+const ssoEnabled = ref(false);
+const ssoError = ref<string | null>(null);
 const form = reactive({ username: '', password: '' });
 const rules: Record<string, Rule[]> = {
   username: [{ required: true, message: '请输入学号 / 工号', trigger: 'blur' }],
   password: [{ required: true, message: '请输入密码', trigger: 'blur' }],
 };
+
+onMounted(async () => {
+  ssoError.value = ssoErrorMessage(route.query.sso_error);
+  try {
+    ssoEnabled.value = ssoButtonVisible(await authApi.ssoStatus());
+  } catch {
+    ssoEnabled.value = false;
+  }
+});
+
+function onSsoLogin(): void {
+  window.location.assign('/api/v1/auth/sso/start');
+}
 
 async function onSubmit(): Promise<void> {
   await formRef.value?.validate();
@@ -52,6 +69,17 @@ async function onSubmit(): Promise<void> {
       <a-card class="login-card">
         <h2 class="login-title">登录</h2>
         <p class="tip">账号由管理员分配，忘记密码请联系管理员。首次登录需修改初始密码。</p>
+        <a-alert
+          v-if="ssoError"
+          class="sso-alert"
+          type="error"
+          show-icon
+          :message="ssoError"
+        />
+        <a-button v-if="ssoEnabled" class="sso-submit" type="primary" @click="onSsoLogin">
+          统一身份认证登录
+        </a-button>
+        <a-divider v-if="ssoEnabled" plain>或使用本地账号</a-divider>
         <a-form ref="formRef" :model="form" :rules="rules" layout="vertical" @submit.prevent="onSubmit">
           <a-form-item label="学号 / 工号" name="username">
             <a-input v-model:value="form.username" autocomplete="username" placeholder="学号 / 工号" />
@@ -112,6 +140,12 @@ async function onSubmit(): Promise<void> {
   font-size: 12px;
   margin-top: 0;
   margin-bottom: 16px;
+}
+.sso-alert {
+  margin-bottom: 12px;
+}
+.sso-submit {
+  width: 100%;
 }
 .submit {
   width: 100%;

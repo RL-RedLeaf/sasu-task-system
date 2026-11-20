@@ -2,6 +2,9 @@ import { Module } from '@nestjs/common';
 import { JwtModule } from '@nestjs/jwt';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
+import { SsoConfigService } from './sso.config';
+import { SsoService } from './sso.service';
+import { SsoTokenVerifierService } from './sso-token-verifier.service';
 
 @Module({
   imports: [
@@ -14,7 +17,7 @@ import { AuthService } from './auth.service';
     }),
   ],
   controllers: [AuthController],
-  providers: [AuthService],
-  exports: [AuthService, JwtModule],
+  providers: [AuthService, SsoConfigService, SsoTokenVerifierService, SsoService],
+  exports: [AuthService, SsoConfigService, JwtModule],
 })
 export class AuthModule {}

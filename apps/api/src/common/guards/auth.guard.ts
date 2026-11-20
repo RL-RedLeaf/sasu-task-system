@@ -2,8 +2,9 @@ import { type CanActivate, type ExecutionContext, Injectable, SetMetadata, Unaut
 import { Reflector } from '@nestjs/core';
 import { JwtService } from '@nestjs/jwt';
 import type { Request } from 'express';
-import { Role } from '@sasu/shared';
+import type { Role } from '@sasu/shared';
 import { PrismaService } from '../prisma/prisma.service';
+import { SsoConfigService } from '../../auth/sso.config';
 import { IS_PUBLIC_KEY } from './public.decorator';
 
 export const ROLES_KEY = 'sasu:roles';
@@ -15,6 +16,7 @@ export interface RequestUser {
   role: Role;
   name: string;
   mustChangePassword: boolean;
+  sid?: string;
 }
 
 export type AuthedRequest = Request & { user?: RequestUser; requestId?: string };
@@ -28,6 +30,7 @@ export class AuthGuard implements CanActivate {
     private readonly jwt: JwtService,
     private readonly prisma: PrismaService,
     private readonly reflector: Reflector,
+    private readonly ssoConfig: SsoConfigService,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -41,13 +44,20 @@ export class AuthGuard implements CanActivate {
     const token = readCookie(req, COOKIE_NAME) ?? readBearer(req);
     if (!token) throw new UnauthorizedException('未登录');
 
-    let payload: { sub?: string; tv?: number };
+    let payload: { sub?: string; tv?: number; sid?: string };
     try {
       payload = await this.jwt.verifyAsync(token);
     } catch {
       throw new UnauthorizedException('登录已过期，请重新登录');
     }
-    const userId = BigInt(payload.sub ?? '0');
+    let userId: bigint;
+    try {
+      userId = BigInt(payload.sub ?? '');
+    } catch {
+      throw new UnauthorizedException('登录已过期，请重新登录');
+    }
+    if (userId <= 0n) throw new UnauthorizedException('登录已过期，请重新登录');
+
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     if (!user || user.status !== 'ACTIVE') {
       throw new ForbiddenException('账号已被禁用，请联系管理员');
@@ -56,17 +66,45 @@ export class AuthGuard implements CanActivate {
       throw new UnauthorizedException('登录已过期，请重新登录');
     }
 
+    const sid = typeof payload.sid === 'string' && payload.sid ? payload.sid : undefined;
+    const adminLocalFallback =
+      user.role === 'ADMIN' && this.ssoConfig.settings.adminLocalFallback;
+    if (user.sasuPersonId && !sid && !adminLocalFallback) {
+      throw new UnauthorizedException('请使用统一身份认证登录');
+    }
+    if (sid) {
+      const session = await this.prisma.ssoSession.findUnique({ where: { sid } });
+      if (
+        !session ||
+        session.userId !== user.id ||
+        session.revokedAt !== null ||
+        session.expiresAt.getTime() <= Date.now()
+      ) {
+        throw new UnauthorizedException('统一认证会话已失效，请重新登录');
+      }
+      try {
+        await this.prisma.ssoSession.update({
+          where: { id: session.id },
+          data: { lastSeenAt: new Date() },
+        });
+      } catch {
+        // lastSeenAt 是观测字段；写失败不能让已通过撤销/过期校验的请求误判登录有效。
+      }
+    }
+
     req.user = {
       id: user.id,
       role: user.role,
       name: user.name,
-      mustChangePassword: user.mustChangePassword,
+      mustChangePassword: sid ? false : user.mustChangePassword,
+      sid,
     };
 
     // 首登未改密：仅放行改密/登出/自身信息（PRD AUTH-02）
     const allowedWhileForced = ['/api/v1/auth/change-password', '/api/v1/auth/logout', '/api/v1/auth/me'];
     if (
       user.mustChangePassword &&
+      !sid &&
       !allowedWhileForced.some((p) => (req.originalUrl ?? req.url ?? '').split('?')[0] === p)
     ) {
       throw new ForbiddenException('请先修改初始密码');

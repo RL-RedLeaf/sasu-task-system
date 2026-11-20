@@ -1,5 +1,6 @@
 import { request } from './http';
 import type { Role } from '@sasu/shared';
+import type { SsoStatus } from '@/auth/sso';
 
 export interface AuthUser {
   id: string;
@@ -17,11 +18,18 @@ export const authApi = {
       data: { username, password },
     }).then((r) => r.user);
   },
-  logout(): Promise<void> {
-    return request({ method: 'POST', url: '/auth/logout' });
+  async logout(): Promise<{ endSessionUrl: string | null }> {
+    const result = await request<{ endSessionUrl?: string | null }>({
+      method: 'POST',
+      url: '/auth/logout',
+    });
+    return { endSessionUrl: result.endSessionUrl ?? null };
   },
   me(): Promise<AuthUser> {
     return request<AuthUser>({ method: 'GET', url: '/auth/me' });
+  },
+  ssoStatus(): Promise<SsoStatus> {
+    return request<SsoStatus>({ method: 'GET', url: '/auth/sso/status' });
   },
   changePassword(oldPassword: string, newPassword: string): Promise<void> {
     return request({ method: 'POST', url: '/auth/change-password', data: { oldPassword, newPassword } });

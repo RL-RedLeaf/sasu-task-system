@@ -61,7 +61,8 @@ http.interceptors.response.use(
       friendlyMessage: friendly,
     });
     // 会话失效（非登录请求、非启动探测、非登录页）：全局弹窗引导重登
-    const isAuthProbe = configUrl === '/auth/login' || configUrl === '/auth/me';
+    const isAuthProbe =
+      configUrl === '/auth/login' || configUrl === '/auth/me' || configUrl === '/auth/logout';
     if ((code === ErrorCode.UNAUTHORIZED || error?.response?.status === 401) && !isAuthProbe) {
       handleSessionExpired();
     }

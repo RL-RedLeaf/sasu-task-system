@@ -13,6 +13,13 @@ export interface Env {
   PUBLIC_ORIGIN: string | null;
   LOG_LEVEL: 'debug' | 'info' | 'warn' | 'error';
   BUILD_TIME: string | null;
+  SASU_SSO_ENABLED: boolean;
+  SASU_SSO_ISSUER: string | null;
+  SASU_SSO_CLIENT_ID: string | null;
+  SASU_SSO_CLIENT_SECRET: string | null;
+  SASU_SSO_REDIRECT_URI: string | null;
+  SASU_SSO_POST_LOGOUT_REDIRECT_URI: string | null;
+  SASU_SSO_ADMIN_LOCAL_FALLBACK: boolean;
 }
 
 export class EnvValidationError extends Error {
@@ -39,6 +46,50 @@ function int(source: NodeJS.ProcessEnv, key: string, fallback: number, problems:
   return parsed;
 }
 
+function bool(
+  source: NodeJS.ProcessEnv,
+  key: string,
+  fallback: boolean,
+  problems: string[],
+): boolean {
+  const raw = source[key]?.trim().toLowerCase();
+  if (raw === undefined || raw === '') return fallback;
+  if (raw === 'true' || raw === '1') return true;
+  if (raw === 'false' || raw === '0') return false;
+  problems.push(`${key} 必须是 true 或 false`);
+  return fallback;
+}
+
+function text(source: NodeJS.ProcessEnv, key: string): string | null {
+  const value = source[key]?.trim();
+  return value ? value : null;
+}
+
+function httpUrl(
+  source: NodeJS.ProcessEnv,
+  key: string,
+  problems: string[],
+  stripTrailingSlash = false,
+): string | null {
+  const value = text(source, key);
+  if (!value) return null;
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      problems.push(`${key} 必须是 http(s) URL`);
+      return null;
+    }
+    if (parsed.search || parsed.hash) {
+      problems.push(`${key} 不得包含 query 或 fragment`);
+      return null;
+    }
+    return stripTrailingSlash ? value.replace(/\/+$/, '') : value;
+  } catch {
+    problems.push(`${key} 不是合法 URL`);
+    return null;
+  }
+}
+
 export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
   const problems: string[] = [];
 
@@ -50,6 +101,32 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
 
   const port = int(source, 'PORT', 3000, problems);
   const sessionDays = int(source, 'SESSION_DAYS', 7, problems);
+
+  const ssoEnabled = bool(source, 'SASU_SSO_ENABLED', false, problems);
+  const ssoAdminLocalFallback = bool(
+    source,
+    'SASU_SSO_ADMIN_LOCAL_FALLBACK',
+    false,
+    problems,
+  );
+  const ssoIssuer = httpUrl(source, 'SASU_SSO_ISSUER', problems, true);
+  const ssoClientId = text(source, 'SASU_SSO_CLIENT_ID');
+  const ssoClientSecret = text(source, 'SASU_SSO_CLIENT_SECRET');
+  const ssoRedirectUri = httpUrl(source, 'SASU_SSO_REDIRECT_URI', problems);
+  const ssoPostLogoutRedirectUri = httpUrl(
+    source,
+    'SASU_SSO_POST_LOGOUT_REDIRECT_URI',
+    problems,
+  );
+  if (ssoEnabled) {
+    if (!ssoIssuer) problems.push('启用统一认证时缺少 SASU_SSO_ISSUER');
+    if (!ssoClientId) problems.push('启用统一认证时缺少 SASU_SSO_CLIENT_ID');
+    if (!ssoClientSecret) problems.push('启用统一认证时缺少 SASU_SSO_CLIENT_SECRET');
+    if (!ssoRedirectUri) problems.push('启用统一认证时缺少 SASU_SSO_REDIRECT_URI');
+    if (!ssoPostLogoutRedirectUri) {
+      problems.push('启用统一认证时缺少 SASU_SSO_POST_LOGOUT_REDIRECT_URI');
+    }
+  }
 
   if (problems.length > 0) {
     throw new EnvValidationError(problems);
@@ -72,5 +149,12 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
       ? (logLevel as Env['LOG_LEVEL'])
       : 'info',
     BUILD_TIME: source.BUILD_TIME?.trim() || null,
+    SASU_SSO_ENABLED: ssoEnabled,
+    SASU_SSO_ISSUER: ssoIssuer,
+    SASU_SSO_CLIENT_ID: ssoClientId,
+    SASU_SSO_CLIENT_SECRET: ssoClientSecret,
+    SASU_SSO_REDIRECT_URI: ssoRedirectUri,
+    SASU_SSO_POST_LOGOUT_REDIRECT_URI: ssoPostLogoutRedirectUri,
+    SASU_SSO_ADMIN_LOCAL_FALLBACK: ssoAdminLocalFallback,
   };
 }
