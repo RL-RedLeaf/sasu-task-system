@@ -95,6 +95,27 @@ JWKS 缓存 10 分钟，未知 `kid` 强制刷新一次后仍未知则拒绝。
 
 `id_token_hint` 是 OIDC 登出协议要求的 URL 参数，只用于这一次跳转；不得写日志、埋点、Referer 或持久化存储。
 
+### 查询参数日志边界（上线硬要求）
+
+`sasu_ticket`（Keycloak 登录）和 `id_token_hint`（RP 主动登出）属于协议查询参数，
+不得为了“消除 URL 参数”修改 OIDC/Keycloak 协议；必须通过日志治理保证不留存。
+
+- 应用侧：`endSessionUrl` 只在 `Cache-Control: no-store` 响应中返回，随后用
+  `location.replace()` 跳转；禁止写入 `localStorage` / `sessionStorage`、埋点、错误上报或日志。
+- 反向代理：禁止在 access log 使用 `$request`、`$request_uri`、`$args` 或原始 Referer。
+  本仓库 `deploy/nginx.conf` 已改用不含 args 的安全格式：
+
+```nginx
+log_format sasu_safe '$remote_addr - $remote_user [$time_local] "$host" '
+                     '"$request_method $uri $server_protocol" $status $body_bytes_sent '
+                     '"$http_user_agent"';
+access_log /var/log/nginx/access.log sasu_safe;
+```
+
+- Keycloak：生产环境关闭 HTTP access log，或把日志 pattern 中的原始请求行
+  `%r` 与 query string `%q` 去掉；不得记录含 `sasu_ticket` 或 `id_token_hint` 的完整 URL。
+- 代理与 Keycloak 的上游/下游日志都要执行同一规则；只在应用侧脱敏不算完成。
+
 ### L3：Keycloak 后端通道登出
 
 `POST /api/v1/auth/backchannel-logout` 只接受表单字段 `logout_token`，不要求 Cookie 或 CSRF token。

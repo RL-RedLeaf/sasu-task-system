@@ -14,6 +14,7 @@ import {
 import { JwtService } from '@nestjs/jwt';
 import { hashSync } from 'bcryptjs';
 import type { Role } from '@sasu/shared';
+import { AuthController } from '../src/auth/auth.controller';
 import { AuthService } from '../src/auth/auth.service';
 import {
   SsoConfigService,
@@ -421,6 +422,32 @@ describe('后端通道登出', () => {
 });
 
 describe('站点主动登出', () => {
+  it('登出响应禁止缓存，end_session URL 只随响应返回', async () => {
+    const endSessionUrl =
+      'https://sso.test/realms/sasu/protocol/openid-connect/logout?id_token_hint=%3Credacted%3E';
+    const sso = { logout: jest.fn().mockResolvedValue({ endSessionUrl }) };
+    const controller = new AuthController({} as never, sso as never);
+    const res = {
+      setHeader: jest.fn(),
+      clearCookie: jest.fn(),
+    };
+
+    await expect(
+      controller.logout(
+        {
+          id: 7n,
+          role: 'TEACHER',
+          name: '测试教师',
+          mustChangePassword: false,
+          sid: 'kc-sid-1',
+        },
+        res as never,
+      ),
+    ).resolves.toEqual({ endSessionUrl });
+    expect(res.setHeader).toHaveBeenCalledWith('Cache-Control', 'no-store');
+    expect(res.clearCookie).toHaveBeenCalled();
+  });
+
   it('按 sid 撤销当前 SSO 会话，并返回 Keycloak end_session URL', async () => {
     const idToken = idTokenFor('nonce-for-logout');
     const session = {

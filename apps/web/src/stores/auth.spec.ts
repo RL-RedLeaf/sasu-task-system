@@ -27,7 +27,8 @@ describe('useAuthStore（前端会话状态）', () => {
 
   it('登出返回 Keycloak end_session 地址供页面跳转', async () => {
     vi.spyOn(authApi, 'logout').mockResolvedValue({
-      endSessionUrl: 'https://sso.example.edu.cn/realms/sasu/protocol/openid-connect/logout?id_token_hint=test',
+      endSessionUrl:
+        'https://sso.example.edu.cn/realms/sasu/protocol/openid-connect/logout?id_token_hint=%3Credacted%3E',
     });
     const auth = useAuthStore();
     auth.$patch({
@@ -42,7 +43,7 @@ describe('useAuthStore（前端会话状态）', () => {
     } as never);
 
     await expect(auth.logout()).resolves.toBe(
-      'https://sso.example.edu.cn/realms/sasu/protocol/openid-connect/logout?id_token_hint=test',
+      'https://sso.example.edu.cn/realms/sasu/protocol/openid-connect/logout?id_token_hint=%3Credacted%3E',
     );
     expect(auth.isLoggedIn).toBe(false);
   });
