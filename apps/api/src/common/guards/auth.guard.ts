@@ -22,6 +22,8 @@ export interface RequestUser {
 export type AuthedRequest = Request & { user?: RequestUser; requestId?: string };
 
 export const COOKIE_NAME = 'sasu_token';
+/** lastSeenAt 是观测字段，最多每 5 分钟写一次，避免每个请求都打库。 */
+const LAST_SEEN_THROTTLE_MS = 5 * 60_000;
 
 /** JWT(httpOnly Cookie) + DB 校验 token_version/status：禁用与改密后下一次请求即失效（PRD §7.1） */
 @Injectable()
@@ -82,13 +84,15 @@ export class AuthGuard implements CanActivate {
       ) {
         throw new UnauthorizedException('统一认证会话已失效，请重新登录');
       }
-      try {
-        await this.prisma.ssoSession.update({
-          where: { id: session.id },
-          data: { lastSeenAt: new Date() },
-        });
-      } catch {
-        // lastSeenAt 是观测字段；写失败不能让已通过撤销/过期校验的请求误判登录有效。
+      if (Date.now() - session.lastSeenAt.getTime() >= LAST_SEEN_THROTTLE_MS) {
+        try {
+          await this.prisma.ssoSession.update({
+            where: { id: session.id },
+            data: { lastSeenAt: new Date() },
+          });
+        } catch {
+          // lastSeenAt 是观测字段；写失败不能让已通过撤销/过期校验的请求误判登录有效。
+        }
       }
     }
 

@@ -717,4 +717,47 @@ describe('本地密码与 sid 守卫', () => {
     prisma.ssoSession.findUnique.mockResolvedValue({ ...session, revokedAt: new Date() });
     await expect(guard.canActivate(context)).rejects.toBeInstanceOf(UnauthorizedException);
   });
+
+  it('lastSeenAt 每 5 分钟最多写一次', async () => {
+    const user = teacherUser();
+    const token = await jwt.signAsync(
+      { sub: user.id.toString(), role: user.role, tv: user.tokenVersion, sid: 'kc-sid-1' },
+      { expiresIn: 300 },
+    );
+    const session = {
+      id: 1n,
+      sid: 'kc-sid-1',
+      userId: user.id,
+      revokedAt: null as Date | null,
+      expiresAt: new Date(Date.now() + 60_000),
+      lastSeenAt: new Date(),
+    };
+    const prisma = {
+      user: { findUnique: jest.fn().mockResolvedValue(user) },
+      ssoSession: {
+        findUnique: jest.fn().mockResolvedValue(session),
+        update: jest.fn().mockResolvedValue(session),
+      },
+    };
+    const reflector = { getAllAndOverride: jest.fn().mockReturnValue(undefined) };
+    const guard = new AuthGuard(jwt, prisma as never, reflector as never, config);
+    const context = {
+      switchToHttp: () => ({
+        getRequest: () => ({
+          headers: { cookie: `${COOKIE_NAME}=${encodeURIComponent(token)}` },
+          originalUrl: '/api/v1/tasks',
+          url: '/api/v1/tasks',
+        }),
+      }),
+      getHandler: () => function handler() {},
+      getClass: () => class Controller {},
+    } as unknown as ExecutionContext;
+
+    await expect(guard.canActivate(context)).resolves.toBe(true);
+    expect(prisma.ssoSession.update).not.toHaveBeenCalled();
+
+    session.lastSeenAt = new Date(Date.now() - 6 * 60_000);
+    await expect(guard.canActivate(context)).resolves.toBe(true);
+    expect(prisma.ssoSession.update).toHaveBeenCalledTimes(1);
+  });
 });
