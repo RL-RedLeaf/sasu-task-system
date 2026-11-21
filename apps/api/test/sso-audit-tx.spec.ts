@@ -297,17 +297,17 @@ describe('JIT 审计事务', () => {
     const service = makeService(jit.prisma);
 
     await completeWithAccess(service);
+    // 管理员禁用本地账号（名单仍 ACTIVE）：登录 fail closed，不自动恢复、不 bump
     jit.prisma.user.findUnique.mockResolvedValue({
       ...jit.row(),
       status: 'DISABLED',
     });
-    // 注意：该 mock 下 status 同步会走 USER_SSO_STATUS_SYNC 重新启用；
-    // 这里模拟的是「名单为 DISABLED」以外的数据不一致态，走 account_disabled 分支。
-    jit.prisma.ssoAccess.findUnique.mockResolvedValue({
-      personId: SUB,
-      role: 'TEACHER',
-      status: 'ACTIVE',
+    jit.prisma.user.update.mockClear(); // 首登写过 lastLoginAt，这里只看禁用后的登录
+    await expect(completeWithAccess(service)).rejects.toMatchObject({
+      code: 'account_disabled',
+      status: 403,
     });
+    expect(jit.prisma.user.update).not.toHaveBeenCalled();
 
     const studentPrisma = jitPrisma(false);
     studentPrisma.prisma.user.findUnique.mockResolvedValue({

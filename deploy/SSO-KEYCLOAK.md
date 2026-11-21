@@ -39,9 +39,11 @@ ID token.sub  ->  sso_access.person_id  ->  users.sasu_person_id
 | `role=ADMIN` + `ACTIVE` | 准入 `ADMIN` |
 
 - 本地 `users.role` 是请求期授权权威；每次 API 请求只读本地角色，**不信任 token 里的任何角色声明**。
-- 名单与本地账号不一致（角色不同 / 本地账号被禁用而名单 `ACTIVE`）时，在下一次 SSO 登录的
-  同一事务内同步：更新 `users.role`/`status`、`tokenVersion + 1`、撤销该用户全部站点会话，
-  并写 `USER_SSO_ROLE_SYNC` / `USER_SSO_STATUS_SYNC` 审计。
+- 名单角色与本地不一致（仅限 `ACTIVE` 账号）时，在下一次 SSO 登录的同一事务内同步：
+  更新 `users.role`、`tokenVersion + 1`、撤销该用户全部站点会话，并写 `USER_SSO_ROLE_SYNC` 审计。
+- **本地 `users.status=DISABLED` 是粘性的**：名单 `ACTIVE` 也不会在登录时自动恢复
+  （403 `account_disabled`，不建会话、不 bump）；唯一恢复入口是管理员把 `sso_access`
+  改回 `ACTIVE`（同事务恢复本地账号、`tokenVersion+1`、撤销旧站点会话）。
 - JIT 并发首登由 `users.sasu_person_id` 唯一约束兜底：唯一冲突时重查复用，
   不返回 500、不产生两条用户。
 - **人工绑定 API/UI 已退役；Keycloak client roles（`task-system-teacher` /
@@ -76,10 +78,9 @@ ID token.sub  ->  sso_access.person_id  ->  users.sasu_person_id
 
 | 动作 | 触发 | 说明 |
 |---|---|---|
-| `USER_SSO_ACCESS_CREATE` / `_UPDATE` / `_ROLE` / `_STATUS` / `_DELETE` | 管理员维护名单 | 与业务写入同一事务，审计失败整体回滚 |
+| `USER_SSO_ACCESS_CREATE` / `_UPDATE` / `_ROLE` / `_STATUS` / `_DELETE` | 管理员维护名单 | 与业务写入同一事务，审计失败整体回滚；`_STATUS`（含恢复 ACTIVE）是本地账号唯一的恢复入口 |
 | `USER_SSO_PROVISION` | JIT 建号 | `source=sso-access` |
-| `USER_SSO_ROLE_SYNC` | 登录时名单角色与本地不一致 | `tokenVersion+1`、撤销站点会话 |
-| `USER_SSO_STATUS_SYNC` | 名单 `ACTIVE` 但本地账号被禁用 | 同一事务内恢复启用 |
+| `USER_SSO_ROLE_SYNC` | 登录时名单角色与本地不一致（仅 ACTIVE 账号） | `tokenVersion+1`、撤销站点会话；登录路径不存在状态同步/自动恢复 |
 
 名单变更与本地账号联动（同一事务）：
 
@@ -98,6 +99,8 @@ ID token.sub  ->  sso_access.person_id  ->  users.sasu_person_id
   Sign out（站点侧残留 ≤1800 秒）。
 - 角色填错时改站点名单即可，用户重新登录同步；不得手工改 `users.role` 绕过审计。
 - 账号禁用、离职等主入口是名单维护；用户管理页的禁用仍可用，禁用后下一次请求即 401/403。
+  **用户管理页禁用是粘性的**：即使名单仍 `ACTIVE`，该账号的 SSO 登录也会被拒
+  （`account_disabled`），不会在登录时被自动恢复；恢复必须走名单改回 `ACTIVE`。
 
 存量账号注意：JIT **不会按用户名/工号合并**。上线前已存在但未绑定
 `sasu_person_id` 的本地教师账号将无法再登录，也不会被首次 SSO 登录复用；
@@ -257,6 +260,10 @@ access_log /var/log/nginx/access.log sasu_safe;
 `keycloak/realm/README.md`），`SasuUserAdapter` 保持只读。
 
 ### 7.2 真实联调结果（2026-11-21，本轮）
+
+> **同日修订**：本地禁用改为**粘性**（见 §2）——用户管理页禁用后，即使名单仍
+> `ACTIVE`，SSO 登录返回 `account_disabled` 且不自动恢复；下表「名单恢复 ACTIVE」行
+> （管理接口恢复路径）行为不变，矩阵其余结论不受影响。
 
 环境：便携 MySQL 8.0.45（`sasu_dev`，`prisma migrate deploy` 含 `sso_access`）+ 站点 API
 （`nest start`，`SASU_SSO_*` 指向临时 Keycloak）+ Keycloak 26.0.7/H2（8082，导入本轮

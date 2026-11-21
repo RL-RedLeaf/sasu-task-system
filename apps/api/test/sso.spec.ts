@@ -717,38 +717,35 @@ describe('JIT 首次登录与角色准入（按 sso_access 名单）', () => {
       expect.anything(),
       expect.objectContaining({
         action: 'USER_SSO_ROLE_SYNC',
-        before: { role: 'TEACHER', status: 'ACTIVE' },
-        after: expect.objectContaining({ role: 'ADMIN', status: 'ACTIVE', source: 'sso-access' }),
+        before: { role: 'TEACHER' },
+        after: expect.objectContaining({ role: 'ADMIN', source: 'sso-access' }),
       }),
     );
   });
 
-  it('本地禁用账号但名单 ACTIVE 时，登录重新启用并撤销旧会话', async () => {
+  it('本地禁用账号（名单仍 ACTIVE）登录被拒且不自动恢复', async () => {
     const jit = jitPrisma('TEACHER');
     const audit = { log: jest.fn(), logTx: jest.fn() };
     const service = makeService(jit.prisma as never, audit);
 
     await completeWithAccess(service, 'TEACHER');
-    // 管理员禁用了本地账号（名单仍 ACTIVE）
+    // 管理员在用户管理里禁用了本地账号（名单仍 ACTIVE）：禁用是粘性的
     const row = jit.row()!;
     jit.setRow({ ...row, status: 'DISABLED' });
+    const sessionsBefore = (jit.prisma.ssoSession.upsert as jest.Mock).mock.calls.length;
+    jit.prisma.user.update.mockClear(); // 首登写过 lastLoginAt，这里只看禁用后的登录
 
-    const result = await completeWithAccess(service, 'TEACHER');
+    await expect(completeWithAccess(service, 'TEACHER')).rejects.toMatchObject({
+      code: 'account_disabled',
+      status: 403,
+    });
 
-    expect(result.user.role).toBe('TEACHER');
-    expect(jit.prisma.user.update).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({ status: 'ACTIVE', tokenVersion: { increment: 1 } }),
-      }),
-    );
-    expect(audit.logTx).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({
-        action: 'USER_SSO_STATUS_SYNC',
-        before: { role: 'TEACHER', status: 'DISABLED' },
-        after: expect.objectContaining({ status: 'ACTIVE', source: 'sso-access' }),
-      }),
-    );
+    // 不改 users（不恢复 ACTIVE、不清 disabledReason、不 bump tokenVersion）、
+    // 不建新会话、不写任何登录期同步审计
+    expect(jit.prisma.user.update).not.toHaveBeenCalled();
+    expect(jit.row()).toMatchObject({ status: 'DISABLED', tokenVersion: row.tokenVersion });
+    expect((jit.prisma.ssoSession.upsert as jest.Mock).mock.calls.length).toBe(sessionsBefore);
+    expect(audit.logTx).toHaveBeenCalledTimes(1); // 仅首登 USER_SSO_PROVISION
   });
 
   it('已存在的 STUDENT 账号即使 sub 命中也不提升为教师', async () => {

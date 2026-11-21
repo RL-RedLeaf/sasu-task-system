@@ -24,7 +24,7 @@
 | v0.5 | 2026-11-10 | 工程定稿：①§12 补实测版本基线（Node 24.22.2 LTS、Prisma 锁 7.10.1）与三条硬约束；②新增 **§12.1 工程约定**（monorepo 目录、记账唯一入口、幂等、时区、`.env` 清单、npm scripts、Compose 形态）；③§14 M0 改为可勾选交付清单；④§11.5 可运维性细化；⑤§17 与 `parameter-decisions.md §8` 建立单向引用，避免两处维护配置表 | Spec |
 | v0.6 | 2026-11-20 | 统一认证试点落地：①§17.2 第 7 条改为「教师/管理员 SSO 试点；学生保留本地登录」；②§18.4 第 7 条标注已决策；③§18.3 补 SSO 过期数据清理任务；④明确管理员本地 break-glass 会话上限 30 分钟 | Spec |
 | v0.7 | 2026-11-21 | 教师/管理员全量 SSO：①首次登录按 `sub` JIT 建号，取消人工 `sasu_person_id` 绑定审批；②准入改为 Keycloak client roles（`task-system-teacher` / `task-system-admin`），无角色 403；③教师禁止本地密码，管理员仅 break-glass；④学生本地登录不变；⑤角色变化下次 SSO 登录同步并写审计 | Spec |
-| v0.8 | 2026-11-21 | 授权模型改为站点本地 `sso_access` 名单：①Keycloak 对 `sasu-task-system` **只认证**（`sub` / `active_persona` / `sid`），不再依赖/分配 client roles（realm 已删除对应角色与 mapper）；②准入与角色由站点 `sso_access`（`person_id` + `role` + `status`）决定，名单缺失或停用 → 403「未开通任务平台」；③新增管理端「统一认证准入名单」页与 `/api/v1/admin/sso-access` 接口（列表脱敏 / upsert / 撤销，原因必填、审计同事务）；④名单变更同步本地账号（role/status、tokenVersion+1、撤销站点会话）；⑤本地禁用账号在名单 ACTIVE 时登录即恢复；⑥不按用户名/工号/手机号/姓名匹配，不自动提升 STUDENT | Spec |
+| v0.8 | 2026-11-21 | 授权模型改为站点本地 `sso_access` 名单：①Keycloak 对 `sasu-task-system` **只认证**（`sub` / `active_persona` / `sid`），不再依赖/分配 client roles（realm 已删除对应角色与 mapper）；②准入与角色由站点 `sso_access`（`person_id` + `role` + `status`）决定，名单缺失或停用 → 403「未开通任务平台」；③新增管理端「统一认证准入名单」页与 `/api/v1/admin/sso-access` 接口（列表脱敏 / upsert / 撤销，原因必填、审计同事务）；④名单变更同步本地账号（role/status、tokenVersion+1、撤销站点会话）；⑤本地禁用账号在名单 ACTIVE 时登录即恢复；⑥不按用户名/工号/手机号/姓名匹配，不自动提升 STUDENT；⑦补记（同日修订）：⑤作废——本地 `users.status=DISABLED` 为**粘性**，登录不自动恢复（403 `account_disabled`），唯一恢复入口是名单改回 `ACTIVE`（AUTH-09 已同步修订） | Spec |
 
 ---
 
@@ -655,7 +655,7 @@ if topup   > 0:  TASK_ESCROW → USER: topup（逐人 TASK_REPRICE_TOPUP）；
 | AUTH-06 | 账号禁用 | 禁用后**下一次请求**即失效（校验 `token_version`） | P0 |
 | AUTH-07 | 会话保持 | 学生本地会话 7 天；教师/管理员 SSO 应用会话 ≤30 分钟；管理员 break-glass 固定 30 分钟 | P1 |
 | AUTH-08 | 统一认证 JIT | 校验 ID token 的 `sub`（= person_id）后查找本地用户；不存在则自动建号，不按用户名/手机号匹配，不开放站点注册 | P0 |
-| AUTH-09 | `sso_access` 名单准入 | Keycloak 只认证；站点按 `sub` 查本地 `sso_access` 名单：不存在或状态非 `ACTIVE` → 403「未开通任务平台」；角色取名单 `role`（`TEACHER`/`ADMIN`）；名单/本地角色不一致时下次登录同步、`token_version`+1 并写审计；本地禁用账号在名单 `ACTIVE` 时登录即恢复。管理端提供名单维护接口与页面（`/api/v1/admin/sso-access`，仅 ADMIN，操作原因必填） | P0 |
+| AUTH-09 | `sso_access` 名单准入 | Keycloak 只认证；站点按 `sub` 查本地 `sso_access` 名单：不存在或状态非 `ACTIVE` → 403「未开通任务平台」；角色取名单 `role`（`TEACHER`/`ADMIN`）；名单/本地角色不一致时下次登录同步（仅 ACTIVE 账号）、`token_version`+1 并写审计。**本地 `users.status=DISABLED` 是粘性的**：登录不自动恢复（403 `account_disabled`），唯一恢复入口是管理员把名单改回 `ACTIVE`（同事务恢复账号、`token_version`+1、撤销旧会话）。管理端提供名单维护接口与页面（`/api/v1/admin/sso-access`，仅 ADMIN，操作原因必填） | P0 |
 | INIT-01 | 初始化数据 | 预置 6 个任务分类 + §17 全部默认参数 | P0 |
 
 **字段（最小集）：**

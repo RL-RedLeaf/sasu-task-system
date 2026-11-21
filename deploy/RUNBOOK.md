@@ -375,6 +375,9 @@ docker builder prune -f
   `sasu_person_id`、不要手工提升角色、也不要按用户名/工号/手机号加名单。
 - 撤权：在名单中停用或撤销该 `person_id`；其本地账号同时禁用、站点会话立即撤销。
   需要连 Keycloak 会话一起切断时，再在 Keycloak 执行 Sign out（站点残留 ≤1800 秒）。
+- **禁用是粘性的**：用户管理页禁用、或名单停用/撤销导致的本地 `DISABLED`，都不会在
+  登录时被自动恢复（SSO 登录 403 `account_disabled`）；唯一恢复入口是把
+  `sso_access` 改回 `ACTIVE`（同事务恢复本地账号并撤销旧站点会话）。
 - 不要给任何用户分配 `sasu-task-system` 的 client roles（角色与 mapper 已从 realm 删除），
   也不要重建 `task-system-client-roles` mapper。
 

@@ -206,8 +206,9 @@ export class SsoService {
   /**
    * 首次 SSO 登录自动建号（JIT）；并发冲突时按唯一约束重查复用。
    * 已存在 STUDENT 账号即使 sub 命中也不提升为教师/管理员。
-   * 授权与角色只来自站点本地 sso_access；本地角色/状态与名单不一致时在同一事务内
-   * 同步、tokenVersion + 1 并撤销旧站点会话（登录即生效，无需等待管理员操作）。
+   * 授权与角色只来自站点本地 sso_access；名单角色与本地不一致时在同一事务内
+   * 同步、tokenVersion + 1 并撤销旧站点会话。本地禁用是粘性的：
+   * 登录不自动恢复，唯一恢复入口是 sso_access 管理接口改回 ACTIVE。
    */
   private async resolveStaffUser(
     claims: IdTokenClaims,
@@ -265,23 +266,21 @@ export class SsoService {
       throw new SsoAccessError('not_provisioned', 403, '未开通任务平台');
     }
 
-    // 名单已校验为 ACTIVE：本地禁用的教师/管理员账号在同一事务内恢复，
-    // 角色不一致时同步；两者都会让旧 token/会话立即失效。
-    const needRoleSync = user.role !== desiredRole;
-    const needEnable = user.status !== 'ACTIVE';
-    if (needRoleSync || needEnable) {
+    // 本地禁用是粘性的：用户管理里禁用的账号不会在登录时被名单自动恢复
+    // （403 account_disabled）；唯一恢复入口是 sso_access 管理接口把名单改回
+    // ACTIVE（见 sso-access.service，同事务恢复并撤销旧会话）。
+    if (user.status !== 'ACTIVE') {
+      throw new SsoAccessError('account_disabled', 403, '账号已被禁用，请联系管理员');
+    }
+
+    // 名单角色与本地不一致（仅 ACTIVE 账号）时同步：tokenVersion+1 并撤销旧站点会话。
+    if (user.role !== desiredRole) {
       const beforeRole = user.role;
-      const beforeStatus = user.status;
       const userId = user.id;
       user = await this.prisma.$transaction(async (tx) => {
         const updated = await tx.user.update({
           where: { id: userId },
-          data: {
-            role: desiredRole,
-            status: 'ACTIVE',
-            disabledReason: null,
-            tokenVersion: { increment: 1 },
-          },
+          data: { role: desiredRole, tokenVersion: { increment: 1 } },
         });
         await tx.ssoSession.updateMany({
           where: { userId, revokedAt: null },
@@ -290,14 +289,12 @@ export class SsoService {
         await this.audit.logTx(tx, {
           actorId: await this.systemActorId(),
           actorRole: 'ADMIN',
-          action: needRoleSync ? 'USER_SSO_ROLE_SYNC' : 'USER_SSO_STATUS_SYNC',
+          action: 'USER_SSO_ROLE_SYNC',
           targetType: 'USER',
           targetId: userId,
-          reason: needRoleSync
-            ? 'sso_access 名单角色变化，登录时同步本地角色'
-            : 'sso_access 名单为 ACTIVE，重新启用本地账号',
-          before: { role: beforeRole, status: beforeStatus },
-          after: { role: desiredRole, status: 'ACTIVE', source: 'sso-access' },
+          reason: 'sso_access 名单角色变化，登录时同步本地角色',
+          before: { role: beforeRole },
+          after: { role: desiredRole, source: 'sso-access' },
           ip,
         });
         return updated;
