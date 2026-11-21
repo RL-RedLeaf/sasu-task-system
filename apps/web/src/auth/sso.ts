@@ -15,7 +15,7 @@ const SSO_ERROR_MESSAGES: Record<string, string> = {
   invalid_logout_token: '统一身份认证登出请求无效。',
   persona_required: '请先在统一身份认证中选择教职工身份，再重新登录。',
   missing_sid: '统一身份认证会话缺少会话标识，请联系管理员。',
-  not_provisioned: '账号尚未开通任务平台，请联系管理员在统一身份认证中分配平台角色。',
+  not_provisioned: '账号尚未开通任务平台，请联系管理员在站点准入名单中开通。',
   account_disabled: '账号已被禁用，请联系管理员。',
   sso_failed: '统一身份认证登录失败，请重试。',
 };

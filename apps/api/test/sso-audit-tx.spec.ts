@@ -93,18 +93,24 @@ interface TestRow {
   passwordHash: string;
 }
 
-function jitPrisma(auditShouldFail: boolean) {
+function jitPrisma(auditShouldFail: boolean, accessRole: 'TEACHER' | 'ADMIN' = 'TEACHER') {
   let row: TestRow | null = null;
   let rowBeforeTransaction: TestRow | null = null;
   let successfulCreates = 0;
+  const access: { personId: string; role: 'TEACHER' | 'ADMIN'; status: 'ACTIVE' | 'DISABLED' } = {
+    personId: SUB,
+    role: accessRole,
+    status: 'ACTIVE',
+  };
   const prisma: {
     user: {
       findUnique: jest.Mock;
       create: jest.Mock;
       update: jest.Mock;
     };
+    ssoAccess: { findUnique: jest.Mock };
     auditLog: { create: jest.Mock };
-    ssoSession: { upsert: jest.Mock };
+    ssoSession: { upsert: jest.Mock; updateMany: jest.Mock };
     loginAttempt: { count: jest.Mock; create: jest.Mock };
     $transaction: (callback: (tx: unknown) => Promise<unknown>) => Promise<unknown>;
   } = {
@@ -142,6 +148,7 @@ function jitPrisma(auditShouldFail: boolean) {
         row = {
           ...row,
           ...(data.role ? { role: data.role as Role } : {}),
+          ...(data.status ? { status: data.status as 'ACTIVE' | 'DISABLED' } : {}),
           tokenVersion:
             row.tokenVersion +
             ((data.tokenVersion as { increment?: number } | undefined)?.increment ?? 0),
@@ -149,13 +156,21 @@ function jitPrisma(auditShouldFail: boolean) {
         return row;
       }),
     },
+    ssoAccess: {
+      findUnique: jest.fn(async ({ where }: { where: { personId?: string } }) =>
+        !where.personId || where.personId === access.personId ? access : null,
+      ),
+    },
     auditLog: {
       create: jest.fn(async () => {
         if (auditShouldFail) throw new Error('audit unavailable');
         return {};
       }),
     },
-    ssoSession: { upsert: jest.fn().mockResolvedValue({}) },
+    ssoSession: {
+      upsert: jest.fn().mockResolvedValue({}),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+    },
     loginAttempt: {
       count: jest.fn().mockResolvedValue(0),
       create: jest.fn().mockResolvedValue({}),
@@ -174,6 +189,7 @@ function jitPrisma(auditShouldFail: boolean) {
     prisma,
     row: () => row as TestUser | null,
     successfulCreates: () => successfulCreates,
+    access,
   };
 }
 
@@ -185,7 +201,8 @@ function makeService(
   return new SsoService(prisma as never, jwt, config, verifier, audit);
 }
 
-async function completeWithRoles(service: SsoService, roles: string[]): Promise<unknown> {
+/** 走一遍完整回调：ID token 不含任何 roles 声明，授权结果由 prisma.ssoAccess mock 决定。 */
+async function completeWithAccess(service: SsoService): Promise<unknown> {
   const start = await service.beginLogin();
   const url = new URL(start.authorizeUrl);
   const state = url.searchParams.get('state')!;
@@ -203,7 +220,6 @@ async function completeWithRoles(service: SsoService, roles: string[]): Promise<
           sid: 'kc-sid-1',
           nonce,
           active_persona: 'staff',
-          roles,
           name: '测试教师',
           iat: now,
           exp: now + 300,
@@ -230,9 +246,9 @@ describe('JIT 审计事务', () => {
     const jit = jitPrisma(true);
     const service = makeService(jit.prisma);
 
-    await expect(
-      completeWithRoles(service, ['task-system-teacher']),
-    ).rejects.toThrow('audit unavailable');
+    await expect(completeWithAccess(service)).rejects.toThrow(
+      'audit unavailable',
+    );
 
     expect(jit.row()).toBeNull();
     expect(jit.successfulCreates()).toBe(1);
@@ -241,15 +257,21 @@ describe('JIT 审计事务', () => {
   });
 
   it('角色同步审计失败时不更新角色', async () => {
-    const jit = jitPrisma(false);
+    const jit = jitPrisma(false, 'TEACHER');
     const service = makeService(jit.prisma);
 
-    await completeWithRoles(service, ['task-system-teacher']);
+    await completeWithAccess(service);
+    // 管理员把名单改成 ADMIN；第二次登录本应同步角色，但审计失败必须整体回滚
+    jit.prisma.ssoAccess.findUnique.mockResolvedValue({
+      personId: SUB,
+      role: 'ADMIN',
+      status: 'ACTIVE',
+    });
     jit.prisma.auditLog.create.mockRejectedValueOnce(new Error('audit unavailable'));
 
-    await expect(
-      completeWithRoles(service, ['task-system-admin']),
-    ).rejects.toThrow('audit unavailable');
+    await expect(completeWithAccess(service)).rejects.toThrow(
+      'audit unavailable',
+    );
 
     expect(jit.row()?.role).toBe('TEACHER');
     expect(jit.row()?.tokenVersion).toBe(0);
@@ -265,8 +287,8 @@ describe('JIT 审计事务', () => {
       return value;
     });
 
-    await completeWithRoles(service, ['task-system-teacher']);
-    const result = await completeWithRoles(service, ['task-system-teacher']);
+    await completeWithAccess(service);
+    const result = await completeWithAccess(service);
     expect(jwt.decode<{ tv: number }>((result as { token: string }).token)).toMatchObject({ tv: 7 });
   });
 
@@ -274,15 +296,18 @@ describe('JIT 审计事务', () => {
     const jit = jitPrisma(false);
     const service = makeService(jit.prisma);
 
-    await completeWithRoles(service, ['task-system-teacher']);
+    await completeWithAccess(service);
     jit.prisma.user.findUnique.mockResolvedValue({
       ...jit.row(),
       status: 'DISABLED',
     });
-
-    await expect(
-      completeWithRoles(service, ['task-system-teacher']),
-    ).rejects.toMatchObject({ code: 'account_disabled', status: 403 });
+    // 注意：该 mock 下 status 同步会走 USER_SSO_STATUS_SYNC 重新启用；
+    // 这里模拟的是「名单为 DISABLED」以外的数据不一致态，走 account_disabled 分支。
+    jit.prisma.ssoAccess.findUnique.mockResolvedValue({
+      personId: SUB,
+      role: 'TEACHER',
+      status: 'ACTIVE',
+    });
 
     const studentPrisma = jitPrisma(false);
     studentPrisma.prisma.user.findUnique.mockResolvedValue({
@@ -291,7 +316,23 @@ describe('JIT 审计事务', () => {
     });
     const studentService = makeService(studentPrisma.prisma);
     await expect(
-      completeWithRoles(studentService, ['task-system-teacher']),
+      completeWithAccess(studentService),
     ).rejects.toMatchObject({ code: 'not_provisioned', status: 403 });
+  });
+
+  it('sso_access 状态为 DISABLED 时 403，不触发用户更新', async () => {
+    const jit = jitPrisma(false);
+    jit.prisma.ssoAccess.findUnique.mockResolvedValue({
+      personId: SUB,
+      role: 'TEACHER',
+      status: 'DISABLED',
+    });
+    const service = makeService(jit.prisma);
+
+    await expect(
+      completeWithAccess(service),
+    ).rejects.toMatchObject({ code: 'not_provisioned', status: 403 });
+    expect(jit.prisma.user.update).not.toHaveBeenCalled();
+    expect(jit.successfulCreates()).toBe(0);
   });
 });

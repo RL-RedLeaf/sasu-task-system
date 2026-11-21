@@ -16,7 +16,7 @@ describe('统一认证登录提示', () => {
   it('把 sso_error 映射成可读提示', () => {
     expect(ssoErrorMessage('persona_required')).toContain('教职工身份');
     expect(ssoErrorMessage('invalid_state')).toContain('已过期');
-    expect(ssoErrorMessage('not_provisioned')).toContain('分配平台角色');
+    expect(ssoErrorMessage('not_provisioned')).toContain('准入名单');
     expect(ssoErrorMessage('account_disabled')).toContain('禁用');
     expect(ssoErrorMessage(undefined)).toBeNull();
     expect(ssoErrorMessage('unknown-code')).toContain('登录失败');
