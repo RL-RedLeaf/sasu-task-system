@@ -26,8 +26,6 @@ import {
 } from './sso-token-verifier.service';
 
 const LOGOUT_JTI_TTL_MS = 7 * 24 * 3600 * 1000;
-const CLIENT_ROLE_ADMIN = 'task-system-admin';
-const CLIENT_ROLE_TEACHER = 'task-system-teacher';
 
 interface SsoTransaction {
   purpose?: unknown;
@@ -137,15 +135,14 @@ export class SsoService {
     if (claims.active_persona !== 'staff') {
       throw new SsoFlowError('persona_required');
     }
-    const desiredRole = this.roleFromClaims(claims);
-    if (!desiredRole) {
-      throw new SsoAccessError(
-        'not_provisioned',
-        403,
-        '未开通任务平台',
-      );
+
+    // 授权只看站点本地 sso_access 名单（PRD v0.8）；Keycloak 只认证（sub/active_persona/sid）。
+    // 名单不存在或非 ACTIVE 一律 403，不建号、不签发会话。
+    const access = await this.prisma.ssoAccess.findUnique({ where: { personId: claims.sub } });
+    if (!access || access.status !== 'ACTIVE') {
+      throw new SsoAccessError('not_provisioned', 403, '未开通任务平台');
     }
-    let user = await this.resolveStaffUser(claims, desiredRole, input.ip);
+    let user = await this.resolveStaffUser(claims, access.role, input.ip);
 
     const now = new Date();
     const finalUser = await this.prisma.user.findUnique({ where: { id: user.id } });
@@ -206,34 +203,11 @@ export class SsoService {
     };
   }
 
-  /** 只从本 client 的 client roles 判定准入；admin 优先于 teacher。 */
-  private roleFromClaims(claims: IdTokenClaims): 'TEACHER' | 'ADMIN' | null {
-    const clientId = this.requireSetting(this.config.settings.clientId);
-    const roles = new Set<string>();
-
-    if (Array.isArray(claims.roles)) {
-      for (const value of claims.roles) {
-        if (typeof value === 'string') roles.add(value);
-      }
-    }
-    const resourceAccess = claims.resource_access;
-    if (isRecord(resourceAccess)) {
-      const client = resourceAccess[clientId];
-      if (isRecord(client) && Array.isArray(client.roles)) {
-        for (const value of client.roles) {
-          if (typeof value === 'string') roles.add(value);
-        }
-      }
-    }
-
-    if (roles.has(CLIENT_ROLE_ADMIN)) return 'ADMIN';
-    if (roles.has(CLIENT_ROLE_TEACHER)) return 'TEACHER';
-    return null;
-  }
-
   /**
    * 首次 SSO 登录自动建号（JIT）；并发冲突时按唯一约束重查复用。
    * 已存在 STUDENT 账号即使 sub 命中也不提升为教师/管理员。
+   * 授权与角色只来自站点本地 sso_access；本地角色/状态与名单不一致时在同一事务内
+   * 同步、tokenVersion + 1 并撤销旧站点会话（登录即生效，无需等待管理员操作）。
    */
   private async resolveStaffUser(
     claims: IdTokenClaims,
@@ -270,7 +244,7 @@ export class SsoService {
               sasuPersonId: claims.sub,
               username: claims.sub,
               role: desiredRole,
-              source: 'keycloak-jit',
+              source: 'sso-access',
             },
             ip,
           });
@@ -286,48 +260,58 @@ export class SsoService {
       }
     }
 
-    if (user.status !== 'ACTIVE') {
-      throw new SsoAccessError('account_disabled', 403, '账号已被禁用，请联系管理员');
-    }
+    // 不自动提升已有 STUDENT（PRD v0.8）；名单只能授予 TEACHER/ADMIN。
     if (user.role === 'STUDENT') {
       throw new SsoAccessError('not_provisioned', 403, '未开通任务平台');
     }
 
-    if (user.role !== desiredRole) {
+    // 名单已校验为 ACTIVE：本地禁用的教师/管理员账号在同一事务内恢复，
+    // 角色不一致时同步；两者都会让旧 token/会话立即失效。
+    const needRoleSync = user.role !== desiredRole;
+    const needEnable = user.status !== 'ACTIVE';
+    if (needRoleSync || needEnable) {
       const beforeRole = user.role;
+      const beforeStatus = user.status;
       const userId = user.id;
       user = await this.prisma.$transaction(async (tx) => {
         const updated = await tx.user.update({
           where: { id: userId },
-          data: { role: desiredRole, tokenVersion: { increment: 1 } },
+          data: {
+            role: desiredRole,
+            status: 'ACTIVE',
+            disabledReason: null,
+            tokenVersion: { increment: 1 },
+          },
+        });
+        await tx.ssoSession.updateMany({
+          where: { userId, revokedAt: null },
+          data: { revokedAt: new Date() },
         });
         await this.audit.logTx(tx, {
           actorId: await this.systemActorId(),
           actorRole: 'ADMIN',
-          action: 'USER_SSO_ROLE_SYNC',
+          action: needRoleSync ? 'USER_SSO_ROLE_SYNC' : 'USER_SSO_STATUS_SYNC',
           targetType: 'USER',
           targetId: userId,
-          reason: '统一认证 client role 变化，按 Keycloak 同步本地角色',
-          before: { role: beforeRole },
-          after: { role: desiredRole, source: 'keycloak' },
+          reason: needRoleSync
+            ? 'sso_access 名单角色变化，登录时同步本地角色'
+            : 'sso_access 名单为 ACTIVE，重新启用本地账号',
+          before: { role: beforeRole, status: beforeStatus },
+          after: { role: desiredRole, status: 'ACTIVE', source: 'sso-access' },
           ip,
         });
         return updated;
       });
-      // 事务后按最终状态重新读取，签发时使用数据库中的最终 tokenVersion。
-      const reread = await this.prisma.user.findUnique({
-        where: { id: userId },
-      });
-      if (!reread) throw new SsoAccessError('account_disabled', 403, '账号已被禁用，请联系管理员');
-      user = reread;
-    } else {
-      const reread = await this.prisma.user.findUnique({
-        where: { id: user.id },
-      });
-      if (!reread) throw new SsoAccessError('account_disabled', 403, '账号已被禁用，请联系管理员');
-      user = reread;
     }
-    return user;
+
+    // 事务后按最终状态重新读取，签发时使用数据库中的最终 tokenVersion。
+    const reread = await this.prisma.user.findUnique({
+      where: { id: user.id },
+    });
+    if (!reread || reread.status !== 'ACTIVE') {
+      throw new SsoAccessError('account_disabled', 403, '账号已被禁用，请联系管理员');
+    }
+    return reread;
   }
 
   /** 保留的系统审计账号：DISABLED，不能登录；仅用于 JIT/角色同步审计的 actorId。 */
@@ -528,10 +512,6 @@ function displayName(claims: IdTokenClaims): string {
   const raw = typeof claims.name === 'string' ? claims.name.trim() : '';
   if (raw) return raw.slice(0, 32);
   return claims.sub.slice(0, 8);
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function isUniqueViolation(error: unknown): boolean {

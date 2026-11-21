@@ -104,6 +104,33 @@ model SsoLogoutJti {
   @@map("sso_logout_jtis")
 }
 
+enum SsoAccessRole {
+  TEACHER
+  ADMIN
+}
+
+enum SsoAccessStatus {
+  ACTIVE
+  DISABLED
+}
+
+/// 站点本地 SSO 授权名单（PRD v0.8）：Keycloak 只认证（ID token sub = person_id），
+/// 能否进入站点与角色由本表决定；删除或禁用名单 = 撤销准入。
+/// 不按用户名/工号/手机号/姓名匹配；STUDENT 不会出现在本表，也不会被自动提升。
+model SsoAccess {
+  id        BigInt          @id @default(autoincrement())
+  personId  String          @unique @map("person_id") @db.VarChar(64) // Keycloak sub = 4A person_id（UUID）
+  role      SsoAccessRole
+  status    SsoAccessStatus @default(ACTIVE)
+  note      String?         @db.VarChar(255)
+  createdBy BigInt?         @map("created_by") // 操作管理员 users.id；系统导入可为 NULL
+  updatedBy BigInt?         @map("updated_by")
+  createdAt DateTime        @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt DateTime        @default(now()) @updatedAt @map("updated_at") @db.DateTime(3)
+
+  @@map("sso_access")
+}
+
 model LoginAttempt {
   id        BigInt   @id @default(autoincrement())
   username  String   @db.VarChar(64)
