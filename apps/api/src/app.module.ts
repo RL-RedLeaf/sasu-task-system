@@ -9,6 +9,7 @@ import { HealthModule } from './health/health.module';
 import { LedgerModule } from './ledger/ledger.module';
 import { AuthModule } from './auth/auth.module';
 import { UsersModule } from './users/users.module';
+import { SsoAccessModule } from './sso-access/sso-access.module';
 import { CategoriesModule } from './categories/categories.module';
 import { SettingsModule } from './settings.module';
 import { NotificationsModule } from './notifications/notifications.module';
@@ -34,6 +35,7 @@ import { AuditQueryModule } from './audit/audit-query.module';
     LedgerModule,
     AuthModule,
     UsersModule,
+    SsoAccessModule,
     CategoriesModule,
     SettingsModule,
     NotificationsModule,

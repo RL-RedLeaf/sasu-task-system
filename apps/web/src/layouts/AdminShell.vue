@@ -16,6 +16,7 @@ import {
   NotificationOutlined,
   PlusCircleOutlined,
   ProfileOutlined,
+  SafetyOutlined,
   SettingOutlined,
   TeamOutlined,
   WalletOutlined,
@@ -63,6 +64,7 @@ const adminGroups: MenuGroup[] = [
     title: '运营',
     items: [
       { key: 'admin-users', path: '/admin/users', label: '用户管理', icon: TeamOutlined },
+      { key: 'admin-sso-access', path: '/admin/sso-access', label: '统一认证准入名单', icon: SafetyOutlined },
       { key: 'admin-categories', path: '/admin/categories', label: '任务分类', icon: AppstoreOutlined },
       { key: 'admin-tasks', path: '/admin/tasks', label: '任务定价', icon: ProfileOutlined },
       {
