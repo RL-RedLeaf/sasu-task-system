@@ -7,6 +7,8 @@ export type SsoFlowErrorCode =
   | 'persona_required'
   | 'missing_sid';
 
+export type SsoAccessErrorCode = 'account_disabled' | 'not_provisioned';
+
 /** 仅供登录回跳映射为 sso_error 的固定错误码，不携带任何 token 或上游原文。 */
 export class SsoFlowError extends Error {
   constructor(public readonly code: SsoFlowErrorCode) {

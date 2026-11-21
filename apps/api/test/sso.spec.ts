@@ -6,7 +6,6 @@ import {
 } from 'node:crypto';
 import {
   BadRequestException,
-  ForbiddenException,
   Logger,
   UnauthorizedException,
   type ExecutionContext,
@@ -21,7 +20,7 @@ import {
   type SsoSettings,
 } from '../src/auth/sso.config';
 import { SsoFlowError } from '../src/auth/sso.errors';
-import { SsoService } from '../src/auth/sso.service';
+import { SsoAccessError, SsoService } from '../src/auth/sso.service';
 import { decryptIdToken, encryptIdToken } from '../src/auth/sso-token-crypto';
 import { SsoTokenVerifierService } from '../src/auth/sso-token-verifier.service';
 import { AuthGuard, COOKIE_NAME } from '../src/common/guards/auth.guard';
@@ -163,7 +162,10 @@ function mockPrisma(user: TestUser | null) {
 
 function makeService(
   prisma: ReturnType<typeof mockPrisma>,
-  audit: { log: jest.Mock } = { log: jest.fn() },
+  audit: { log: jest.Mock; logTx: jest.Mock } = {
+    log: jest.fn(),
+    logTx: jest.fn(),
+  },
 ): SsoService {
   const verifier = new SsoTokenVerifierService(config);
   return new SsoService(prisma as never, jwt, config, verifier, audit as never);
@@ -292,7 +294,7 @@ describe('OIDC 登录', () => {
         state,
         transactionToken: start.transactionToken,
       }),
-    ).rejects.toBeInstanceOf(ForbiddenException);
+    ).rejects.toMatchObject({ code: 'not_provisioned', status: 403 });
     expect(prisma.ssoSession.upsert).not.toHaveBeenCalled();
     expect(prisma.user.create).not.toHaveBeenCalled();
   });
@@ -348,7 +350,10 @@ describe('OIDC 登录', () => {
 function jitPrisma() {
   let row: TestUser | null = null;
   let successfulCreates = 0;
-  const prisma = {
+  const prisma: {
+    $transaction: (callback: (tx: unknown) => Promise<unknown>) => Promise<unknown>;
+    [key: string]: Record<string, unknown> | unknown;
+  } = {
     user: {
       findUnique: jest.fn(async ({ where }: { where: Record<string, unknown> }) => {
         if ('username' in where && where.username === SYSTEM_ACTOR.username) {
@@ -391,13 +396,18 @@ function jitPrisma() {
       }),
     },
     ssoSession: { upsert: jest.fn().mockResolvedValue({}) },
+    auditLog: { create: jest.fn().mockResolvedValue({}) },
+    $transaction: jest.fn(async (callback: (tx: unknown) => Promise<unknown>) => callback(prisma)),
     loginAttempt: {
       count: jest.fn().mockResolvedValue(0),
       create: jest.fn().mockResolvedValue({}),
     },
   };
   return {
-    prisma,
+    prisma: prisma as typeof prisma & {
+      user: { findUnique: jest.Mock; create: jest.Mock; update: jest.Mock };
+      auditLog: { create: jest.Mock };
+    },
     row: () => row,
     successfulCreates: () => successfulCreates,
   };
@@ -426,7 +436,7 @@ describe('JIT 首次登录与角色准入', () => {
 
   it('首次 SSO 登录按 sub 建 TEACHER，username=person_id，写 JIT 审计', async () => {
     const jit = jitPrisma();
-    const audit = { log: jest.fn() };
+    const audit = { log: jest.fn(), logTx: jest.fn() };
     const service = makeService(jit.prisma as never, audit);
 
     const result = await completeWithRoles(service, ['task-system-teacher']);
@@ -443,7 +453,8 @@ describe('JIT 首次登录与角色准入', () => {
     expect(created.passwordHash).toMatch(/^\$2[aby]\$/);
     expect(result.user.role).toBe('TEACHER');
     expect(result.expiresInSeconds).toBe(1800);
-    expect(audit.log).toHaveBeenCalledWith(
+    expect(audit.logTx).toHaveBeenCalledWith(
+      expect.anything(),
       expect.objectContaining({
         actorId: SYSTEM_ACTOR.id,
         actorRole: 'ADMIN',
@@ -503,7 +514,7 @@ describe('JIT 首次登录与角色准入', () => {
 
   it('admin client role 建 ADMIN；角色变化在下次登录同步并写审计', async () => {
     const jit = jitPrisma();
-    const audit = { log: jest.fn() };
+    const audit = { log: jest.fn(), logTx: jest.fn() };
     const service = makeService(jit.prisma as never, audit);
 
     const teacherLogin = await completeWithRoles(service, ['task-system-teacher']);
@@ -521,7 +532,8 @@ describe('JIT 首次登录与角色准入', () => {
         data: { role: 'ADMIN', tokenVersion: { increment: 1 } },
       }),
     );
-    expect(audit.log).toHaveBeenCalledWith(
+    expect(audit.logTx).toHaveBeenCalledWith(
+      expect.anything(),
       expect.objectContaining({
         action: 'USER_SSO_ROLE_SYNC',
         before: { role: 'TEACHER' },
@@ -537,7 +549,7 @@ describe('JIT 首次登录与角色准入', () => {
 
     await expect(
       completeWithRoles(service, ['task-system-teacher']),
-    ).rejects.toBeInstanceOf(ForbiddenException);
+    ).rejects.toMatchObject({ code: 'not_provisioned', status: 403 });
     expect(prisma.user.update).not.toHaveBeenCalled();
   });
 
@@ -780,7 +792,9 @@ describe('站点主动登出', () => {
 
   it('未分配 client role 时回到登录页并带 not_provisioned，不暴露 403 JSON', async () => {
     const sso = {
-      completeLogin: jest.fn().mockRejectedValue(new ForbiddenException('未开通任务平台')),
+      completeLogin: jest
+        .fn()
+        .mockRejectedValue(new SsoAccessError('not_provisioned', 403, '未开通任务平台')),
     };
     const controller = new AuthController({} as never, sso as never);
     const res = {
@@ -803,7 +817,9 @@ describe('站点主动登出', () => {
     const sso = {
       completeLogin: jest
         .fn()
-        .mockRejectedValue(new ForbiddenException('账号已被禁用，请联系管理员')),
+        .mockRejectedValue(
+          new SsoAccessError('account_disabled', 403, '账号已被禁用，请联系管理员'),
+        ),
     };
     const controller = new AuthController({} as never, sso as never);
     const res = {

@@ -2,7 +2,6 @@ import {
   BadRequestException,
   Body,
   Controller,
-  ForbiddenException,
   Get,
   Headers,
   HttpCode,
@@ -19,7 +18,7 @@ import { CurrentUser, requestMeta, type RequestUser } from '../common/guards/cur
 import { Public } from '../common/guards/public.decorator';
 import { SSO_TX_COOKIE, SSO_TX_TTL_SECONDS } from './sso.config';
 import { SsoFlowError } from './sso.errors';
-import { SsoService } from './sso.service';
+import { SsoAccessError, SsoService } from './sso.service';
 
 /** 会话 Cookie：httpOnly + SameSite=Lax；PUBLIC_ORIGIN 为 https 时 Secure（PRD §11.2） */
 function sessionCookieOptions(maxAgeSeconds: number): CookieOptions {
@@ -66,11 +65,6 @@ const ALLOWED_SSO_ERRORS = new Set([
 
 function loginErrorLocation(code: string): string {
   return `/login?sso_error=${encodeURIComponent(ALLOWED_SSO_ERRORS.has(code) ? code : 'sso_failed')}`;
-}
-
-/** 业务准入失败同样回到登录页，避免浏览器直接看到 403 JSON。 */
-function forbiddenLoginCode(error: ForbiddenException): string {
-  return error.message.includes('禁用') ? 'account_disabled' : 'not_provisioned';
 }
 
 interface SsoCallbackQuery {
@@ -176,8 +170,8 @@ export class AuthController {
       );
       return res.redirect(302, '/');
     } catch (error) {
-      if (error instanceof ForbiddenException) {
-        return res.redirect(302, loginErrorLocation(forbiddenLoginCode(error)));
+      if (error instanceof SsoAccessError) {
+        return res.redirect(302, loginErrorLocation(error.code));
       }
       if (error instanceof SsoFlowError) {
         return res.redirect(302, loginErrorLocation(error.code));

@@ -34,6 +34,11 @@ export class AuditService {
       this.logger.error(`audit log failed for ${input.action}: ${String(error)}`);
     }
   }
+
+  /** 必须与业务写操作同事务的审计；失败会连带业务写入回滚。 */
+  async logTx(tx: Prisma.TransactionClient, input: AuditInput): Promise<void> {
+    await tx.auditLog.create({ data: auditData(input) });
+  }
 }
 
 function auditData(input: AuditInput) {

@@ -1,6 +1,5 @@
 import {
   BadRequestException,
-  ForbiddenException,
   Injectable,
   Logger,
   NotFoundException,
@@ -19,7 +18,7 @@ import {
   SSO_TX_TTL_SECONDS,
   SsoConfigService,
 } from './sso.config';
-import { SsoFlowError } from './sso.errors';
+import { SsoFlowError, type SsoAccessErrorCode } from './sso.errors';
 import { decryptIdToken, encryptIdToken } from './sso-token-crypto';
 import {
   SsoTokenVerifierService,
@@ -139,10 +138,21 @@ export class SsoService {
       throw new SsoFlowError('persona_required');
     }
     const desiredRole = this.roleFromClaims(claims);
-    if (!desiredRole) throw new ForbiddenException('未开通任务平台');
-    const user = await this.resolveStaffUser(claims, desiredRole, input.ip);
+    if (!desiredRole) {
+      throw new SsoAccessError(
+        'not_provisioned',
+        403,
+        '未开通任务平台',
+      );
+    }
+    let user = await this.resolveStaffUser(claims, desiredRole, input.ip);
 
     const now = new Date();
+    const finalUser = await this.prisma.user.findUnique({ where: { id: user.id } });
+    if (!finalUser || finalUser.status !== 'ACTIVE') {
+      throw new SsoAccessError('account_disabled', 403, '账号已被禁用，请联系管理员');
+    }
+    user = finalUser;
     const expiresAt = new Date(now.getTime() + SSO_SESSION_TTL_SECONDS * 1000);
     const idTokenKey = this.requireSetting(this.config.settings.idTokenKey);
     const idTokenEncrypted = encryptIdToken(
@@ -236,32 +246,35 @@ export class SsoService {
 
     if (!user) {
       try {
-        user = await this.prisma.user.create({
-          data: {
-            sasuPersonId: claims.sub,
-            username: claims.sub,
-            name: displayName(claims),
-            role: desiredRole,
-            status: 'ACTIVE',
-            mustChangePassword: false,
-            // 教师/管理员不走本地密码；写入随机不可用哈希，禁止空密码。
-            passwordHash: hashSync(randomBytes(32).toString('base64url'), genSaltSync(10)),
-          },
-        });
-        await this.audit.log({
-          actorId: await this.systemActorId(),
-          actorRole: 'ADMIN',
-          action: 'USER_SSO_PROVISION',
-          targetType: 'USER',
-          targetId: user.id,
-          reason: '首次统一认证登录自动建号（JIT）',
-          after: {
-            sasuPersonId: claims.sub,
-            username: claims.sub,
-            role: desiredRole,
-            source: 'keycloak-jit',
-          },
-          ip,
+        user = await this.prisma.$transaction(async (tx) => {
+          const created = await tx.user.create({
+            data: {
+              sasuPersonId: claims.sub,
+              username: claims.sub,
+              name: displayName(claims),
+              role: desiredRole,
+              status: 'ACTIVE',
+              mustChangePassword: false,
+              // 教师/管理员不走本地密码；写入随机不可用哈希，禁止空密码。
+              passwordHash: hashSync(randomBytes(32).toString('base64url'), genSaltSync(10)),
+            },
+          });
+          await this.audit.logTx(tx, {
+            actorId: await this.systemActorId(),
+            actorRole: 'ADMIN',
+            action: 'USER_SSO_PROVISION',
+            targetType: 'USER',
+            targetId: created.id,
+            reason: '首次统一认证登录自动建号（JIT）',
+            after: {
+              sasuPersonId: claims.sub,
+              username: claims.sub,
+              role: desiredRole,
+              source: 'keycloak-jit',
+            },
+            ip,
+          });
+          return created;
         });
       } catch (error) {
         if (!isUniqueViolation(error)) throw error;
@@ -269,36 +282,51 @@ export class SsoService {
         user = await this.prisma.user.findUnique({
           where: { sasuPersonId: claims.sub },
         });
-        if (!user) throw new ForbiddenException('未开通任务平台');
+        if (!user) throw new SsoAccessError('not_provisioned', 403, '未开通任务平台');
       }
     }
 
     if (user.status !== 'ACTIVE') {
-      throw new ForbiddenException('账号已被禁用，请联系管理员');
+      throw new SsoAccessError('account_disabled', 403, '账号已被禁用，请联系管理员');
     }
     if (user.role === 'STUDENT') {
-      throw new ForbiddenException('未开通任务平台');
+      throw new SsoAccessError('not_provisioned', 403, '未开通任务平台');
     }
 
     if (user.role !== desiredRole) {
       const beforeRole = user.role;
-      user = await this.prisma.user.update({
+      const userId = user.id;
+      user = await this.prisma.$transaction(async (tx) => {
+        const updated = await tx.user.update({
+          where: { id: userId },
+          data: { role: desiredRole, tokenVersion: { increment: 1 } },
+        });
+        await this.audit.logTx(tx, {
+          actorId: await this.systemActorId(),
+          actorRole: 'ADMIN',
+          action: 'USER_SSO_ROLE_SYNC',
+          targetType: 'USER',
+          targetId: userId,
+          reason: '统一认证 client role 变化，按 Keycloak 同步本地角色',
+          before: { role: beforeRole },
+          after: { role: desiredRole, source: 'keycloak' },
+          ip,
+        });
+        return updated;
+      });
+      // 事务后按最终状态重新读取，签发时使用数据库中的最终 tokenVersion。
+      const reread = await this.prisma.user.findUnique({
+        where: { id: userId },
+      });
+      if (!reread) throw new SsoAccessError('account_disabled', 403, '账号已被禁用，请联系管理员');
+      user = reread;
+    } else {
+      const reread = await this.prisma.user.findUnique({
         where: { id: user.id },
-        data: { role: desiredRole, tokenVersion: { increment: 1 } },
       });
-      await this.audit.log({
-        actorId: await this.systemActorId(),
-        actorRole: 'ADMIN',
-        action: 'USER_SSO_ROLE_SYNC',
-        targetType: 'USER',
-        targetId: user.id,
-        reason: '统一认证 client role 变化，按 Keycloak 同步本地角色',
-        before: { role: beforeRole },
-        after: { role: desiredRole, source: 'keycloak' },
-        ip,
-      });
+      if (!reread) throw new SsoAccessError('account_disabled', 403, '账号已被禁用，请联系管理员');
+      user = reread;
     }
-
     return user;
   }
 
@@ -482,6 +510,17 @@ export class SsoService {
   private requireSetting(value: string | null): string {
     if (!value) throw new NotFoundException('统一认证未配置');
     return value;
+  }
+}
+
+export class SsoAccessError extends Error {
+  constructor(
+    public readonly code: SsoAccessErrorCode,
+    public readonly status: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'SsoAccessError';
   }
 }
 
