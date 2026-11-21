@@ -1,7 +1,7 @@
 # Keycloak 统一认证试点接入说明
 
 > 上级文档：`README.md`  
-> 版本：v0.2  
+> 版本：v0.3  
 > 日期：2026-11-21
 
 ## 1. 范围与边界
@@ -9,81 +9,95 @@
 - 试点对象：教师（`TEACHER`）与管理员（`ADMIN`）**全部走统一身份认证**。
 - 学生继续使用站点本地账号、本地密码登录，本期不参与 SSO。
 - 家长在站点没有业务角色，不纳入映射。
-- Keycloak 是唯一 IdP 与会话权威；站点只保留最长 30 分钟、可按 `sid` 撤销的应用会话。
-- 站点业务角色始终取本地 `users.role`；Keycloak 的 `active_persona=staff` 与 client roles 只用于登录时的准入/映射。
+- Keycloak 是唯一 IdP 与会话权威，**只认证不授权**；站点只保留最长 30 分钟、可按 `sid` 撤销的应用会话。
+- 授权（能否进入站点、站点角色）由站点本地 `sso_access` 名单决定；
+  Keycloak 的 `active_persona=staff` 只用于登录时的身份门禁，ID token 中没有站点授权声明。
 - 学生本地登录不受影响；教师一律禁止本地密码登录；管理员仅在
   `SASU_SSO_ADMIN_LOCAL_FALLBACK=true` 时保留 30 分钟 break-glass。
 
-## 2. 账号映射与准入（JIT）
+## 2. 账号映射与准入（JIT + sso_access）
 
 唯一映射规则：
 
 ```text
-ID token.sub  ->  users.sasu_person_id
+ID token.sub  ->  sso_access.person_id  ->  users.sasu_person_id
 ```
 
-- `sub` 是 Keycloak 侧终身不变的 `person_id`，站点只按 `users.sasu_person_id` 唯一索引查找。
-- **首次 SSO 登录自动建号（JIT）**：找不到 `sasu_person_id` 时由站点创建本地用户，
-  不要求管理员预先建号，也不再提供人工绑定/解绑。
+- `sub` 是 Keycloak 侧终身不变的 `person_id`；站点先按 `sso_access.person_id`
+  判定准入与角色，再按 `users.sasu_person_id` 唯一索引复用/建号。
+- **首次 SSO 登录自动建号（JIT）**：名单有效且找不到 `sasu_person_id` 时由站点创建本地用户，
+  不要求预先建号，也不提供人工绑定/解绑。
 - 禁止按姓名、用户名、工号、手机号、邮箱匹配；不开放站点自助注册。
 - 已存在的本地 `STUDENT` 即使 `sub` 相同也不会被自动提升为教师/管理员，直接 403。
-- 只接受 `status=ACTIVE` 且本地角色非 `STUDENT` 的账号；禁用账号返回 403。
-- 角色准入只认 `sasu-task-system` 的 client roles：
+- 准入与角色只认站点本地名单 `sso_access`（PRD v0.8）：
 
-| client role | 本地角色 | 说明 |
-|---|---|---|
-| `task-system-admin` | `ADMIN` | 管理员；与 teacher 同时存在时管理员优先 |
-| `task-system-teacher` | `TEACHER` | 教师 |
-| 两者都没有 | — | 403「未开通任务平台」 |
+| sso_access 行 | 行为 |
+|---|---|
+| 不存在 | 403「未开通任务平台」，不建号、不签发会话 |
+| `status=DISABLED` | 同上 403 |
+| `role=TEACHER` + `ACTIVE` | 准入 `TEACHER` |
+| `role=ADMIN` + `ACTIVE` | 准入 `ADMIN` |
 
-- 本地 `users.role` 是授权权威；每次 API 请求只读本地角色，**不信任 token 里的 roles**。
-- Keycloak 角色变化只在下一次 SSO 登录时同步到本地：更新 `users.role`、
-  `tokenVersion + 1`，并写 `USER_SSO_ROLE_SYNC` 审计。
+- 本地 `users.role` 是请求期授权权威；每次 API 请求只读本地角色，**不信任 token 里的任何角色声明**。
+- 名单与本地账号不一致（角色不同 / 本地账号被禁用而名单 `ACTIVE`）时，在下一次 SSO 登录的
+  同一事务内同步：更新 `users.role`/`status`、`tokenVersion + 1`、撤销该用户全部站点会话，
+  并写 `USER_SSO_ROLE_SYNC` / `USER_SSO_STATUS_SYNC` 审计。
 - JIT 并发首登由 `users.sasu_person_id` 唯一约束兜底：唯一冲突时重查复用，
   不返回 500、不产生两条用户。
-- **人工绑定 API/UI 已退役**。例外只能通过调整 Keycloak client role 解决，
-  不允许在站点数据库或管理端改 `sasu_person_id`。
+- **人工绑定 API/UI 已退役；Keycloak client roles（`task-system-teacher` /
+  `task-system-admin` 与 `task-system-client-roles` mapper）已于 2026-11-21 从 realm 删除**，
+  不要再给任何用户分配站点 client roles，也不要重建该 mapper。
 
-### 2.1 Keycloak 角色分配与 JIT 流程
+### 2.1 sso_access 名单维护与 JIT 流程
 
 新增教师/管理员：
 
-1. 在 Keycloak 管理台给该用户分配 `sasu-task-system` 的
-   `task-system-teacher` 或 `task-system-admin`。**不需要在站点建号。**
+1. 站点管理员在「统一认证准入名单」页（`/admin/sso-access`）或
+   `PUT /api/v1/admin/sso-access` 登记该用户的 `person_id`（= Keycloak `sub`，UUID）、
+   角色（`TEACHER`/`ADMIN`）与名单状态，操作原因必填。**不需要在站点建号。**
 2. 用户从登录页点击「统一身份认证登录」，完成 Keycloak 登录。
 3. 站点校验 ID token（`iss` / `aud` / `nonce` / `exp` / RS256 签名）并确认
    `active_persona=staff`。
-4. 站点按 `sub` 查 `users.sasu_person_id`：找到则复用；找不到则 JIT 建号。
-5. 建号字段：
+4. 站点按 `sub` 查 `sso_access`：不存在或非 `ACTIVE` → 403；存在则按 `role` 继续。
+5. 站点按 `sub` 查 `users.sasu_person_id`：找到则复用；找不到则 JIT 建号。
+6. 建号字段：
 
 | 字段 | 取值 |
 |---|---|
 | `sasu_person_id` | ID token `sub` |
 | `username` | `sub`（UUID；`users.username` 已扩到 64） |
 | `name` | ID token `name`，缺失时用 `sub` 前 8 位 |
-| `role` | client role 映射结果 |
+| `role` | `sso_access.role` |
 | `status` | `ACTIVE` |
 | `mustChangePassword` | `false` |
 | `passwordHash` | 随机不可用 bcrypt 哈希 |
 
 审计（复用 `audit_logs`，不另建表）：
 
-| 字段 | JIT | 角色同步 |
+| 动作 | 触发 | 说明 |
 |---|---|---|
-| `action` | `USER_SSO_PROVISION` | `USER_SSO_ROLE_SYNC` |
-| `actor` | 保留系统账号 `__system__`（DISABLED，不可登录） | 同左 |
-| `target` | 新建用户 | 已有用户 |
-| `after` | `sasuPersonId`、`username`、`role`、`source=keycloak-jit` | 新角色、`source=keycloak` |
-| `before` | — | 旧角色 |
-| `reason` | 首次统一认证登录自动建号（JIT） | client role 变化 |
-| `ip` / `userAgent` / `requestId` | 来源 IP、UA、请求号 | 同左 |
+| `USER_SSO_ACCESS_CREATE` / `_UPDATE` / `_ROLE` / `_STATUS` / `_DELETE` | 管理员维护名单 | 与业务写入同一事务，审计失败整体回滚 |
+| `USER_SSO_PROVISION` | JIT 建号 | `source=sso-access` |
+| `USER_SSO_ROLE_SYNC` | 登录时名单角色与本地不一致 | `tokenVersion+1`、撤销站点会话 |
+| `USER_SSO_STATUS_SYNC` | 名单 `ACTIVE` 但本地账号被禁用 | 同一事务内恢复启用 |
+
+名单变更与本地账号联动（同一事务）：
+
+| 名单操作 | 本地已有同 `person_id` 教师/管理员账号时 |
+|---|---|
+| 角色变化 | 同步 `users.role`、`tokenVersion+1`、撤销站点会话 |
+| `status→DISABLED` | `users.status=DISABLED`（`disabled_reason` = 操作原因）、`tokenVersion+1`、撤销站点会话 |
+| `status→ACTIVE` | 重新启用本地账号、`tokenVersion+1`、撤销旧站点会话 |
+| 删除名单 | 本地账号禁用 + 撤销站点会话 |
+| 本地是 STUDENT | **不动**（不自动提升）；下次 SSO 登录仍 403 |
 
 撤权与回滚：
 
-- 撤掉 Keycloak client role 后，该用户**下一次 SSO 登录**会被 403；已建立的站点会话
-  最长保留 1800 秒，或被管理员禁用本地账号/结束 Keycloak 会话后立即失效。
-- 角色填错时只改 Keycloak 角色，让用户重新登录同步；不得手工改 `users.role` 绕过审计。
-- 账号禁用、离职等仍按站点现有用户管理流程处理，禁用后下一次请求即 401/403。
+- 在名单中删除或停用该 `person_id` 后，该用户**下一次 SSO 登录**会被 403；其本地账号被
+  禁用、已建立的站点会话立即撤销。需要连 Keycloak 会话一起结束时，在 Keycloak 执行
+  Sign out（站点侧残留 ≤1800 秒）。
+- 角色填错时改站点名单即可，用户重新登录同步；不得手工改 `users.role` 绕过审计。
+- 账号禁用、离职等主入口是名单维护；用户管理页的禁用仍可用，禁用后下一次请求即 401/403。
 
 存量账号注意：JIT **不会按用户名/工号合并**。上线前已存在但未绑定
 `sasu_person_id` 的本地教师账号将无法再登录，也不会被首次 SSO 登录复用；
@@ -103,7 +117,7 @@ break-glass 保留。
 | post logout URI | `${SASU_TASK_SYSTEM_ORIGIN}/login` |
 | backchannel logout | `${SASU_TASK_SYSTEM_ORIGIN}/api/v1/auth/backchannel-logout` |
 | 默认 scope | 含 `sasu-claims`（ID token 含 `sub` / `active_persona` / `current_student_id` / `tenant_id` 等） |
-| client roles | `task-system-teacher` / `task-system-admin`；由 `task-system-client-roles` mapper 写入 ID token `roles` |
+| client roles | **无**（2026-11-21 删除；Keycloak 只认证，站点授权看 `sso_access`） |
 | secret | 仅由 `${SASU_TASK_SYSTEM_CLIENT_SECRET}` 注入 |
 
 `SASU_TASK_SYSTEM_ORIGIN` 只写 scheme + host + 可选端口，不带末尾 `/`。真实 origin、client secret
@@ -151,7 +165,11 @@ end-session 会降级为 `client_id + post_logout_redirect_uri`（无 `id_token_
 |---|---|---|
 | `GET` | `/api/v1/auth/sso/status` | 返回 `{ enabled }`，登录页据此显隐按钮 |
 | `GET` | `/api/v1/auth/sso/start` | 生成 state / nonce / PKCE，写 5 分钟签名 httpOnly 临时 Cookie，302 到 Keycloak |
-| `GET` | `/api/v1/auth/sso/callback` | 校验 state / nonce，code 换 token，验 ID token，按 client role JIT/同步角色，建 `sso_sessions`，签发含 `sid` 的 30 分钟站点 Cookie |
+| `GET` | `/api/v1/auth/sso/callback` | 校验 state / nonce，code 换 token，验 ID token，按 `sso_access` 名单准入/JIT/同步角色，建 `sso_sessions`，签发含 `sid` 的 30 分钟站点 Cookie |
+| `GET` | `/api/v1/admin/sso-access?query=&page=` | 名单列表（仅 ADMIN）；`person_id` 只下发脱敏值（`******` + 后 6 位） |
+| `GET` | `/api/v1/admin/sso-access/:personId` | 名单详情，返回全量 `person_id`；入参支持全量 UUID 或列表的脱敏值 |
+| `PUT` | `/api/v1/admin/sso-access` | 新增/更新名单 `{ personId, role, status, note?, reason }`；`reason` 必填；与审计同事务，并按 §2.1 联动本地账号 |
+| `DELETE` | `/api/v1/admin/sso-access/:personId` | 撤销准入，body `{ reason }` 必填；本地教师/管理员账号同时禁用并撤销会话 |
 | `GET` | `/api/v1/admin/users` | 只读展示 `ssoBound` 与 `sasuPersonIdMasked`（person_id 后 6 位）；不提供改绑接口 |
 | `POST` | `/api/v1/auth/backchannel-logout` | 接收 `application/x-www-form-urlencoded` 的 `logout_token` |
 | `POST` | `/api/v1/auth/logout` | 撤销当前 `sid`、清 Cookie，返回 Keycloak end-session URL |
@@ -218,8 +236,8 @@ access_log /var/log/nginx/access.log sasu_safe;
 ## 7. 未覆盖项
 
 - 真实浏览器 authorization code 回跳、跨域 Cookie、代理头与 HTTPS 行为未联调。
-- MySQL 未在本机启动，Prisma 迁移只做了 schema / 单测级验证。
-- JIT 首登、client role 变更同步、并发首登唯一约束尚未在真实 Keycloak + MySQL + 浏览器环境演练。
+- `sso_access` 名单联动、JIT 首登、名单角色变更同步、并发首登唯一约束的
+  **真实 MySQL + Keycloak + 浏览器**演练结果见 §7.2；未列出的项仍为未实测。
 - Keycloak 后端通道登出的实际投递、5 秒时限与管理员三种踢人动作未实测。
 - 学生端未来若迁移到 Keycloak，需要重新评审 persona、学籍号与未成年人保护边界，不能直接复用本期教师映射。
 
@@ -229,10 +247,13 @@ access_log /var/log/nginx/access.log sasu_safe;
 
 - 授权码 + PKCE 登录页、教师 persona 选择、token 交换；
 - ID token `sub` 等于 broker 的 `person_id`，`active_persona=staff`，`sid` 存在；
-- 无 client role 时站点回调落到 `/login?sso_error=not_provisioned`，未 JIT 建号。
+- 站点回调在名单无该 `person_id` 时落到 `/login?sso_error=not_provisioned`，未 JIT 建号。
 
-**阻塞**：Keycloak 对联邦用户只读。Admin API 分配 `task-system-teacher` 返回
-`unknown_error`，Keycloak 日志为
-`SasuUserAdapter$ReadOnlyStorageException: SASU federated user storage is read-only`，
-因此真实 ID token 的 `roles` 为空。该问题属于 4A SPI / Keycloak 角色映射边界，
-修好前不能把“教师 JIT 登录成功”写成实测结论；站点不得为通过联调而放宽 client role 准入。
+**旧阻塞（已按新方案关闭）**：Keycloak 对联邦用户只读，Admin API 分配
+`task-system-teacher` 返回 `unknown_error`
+（`SasuUserAdapter$ReadOnlyStorageException`）。2026-11-21 起站点授权改为本地
+`sso_access` 名单，不再要求 Keycloak 给联邦用户分配 client roles；realm 已删除
+`task-system-teacher` / `task-system-admin` 与对应 mapper（见 4A 仓库
+`keycloak/realm/README.md`），`SasuUserAdapter` 保持只读。
+
+### 7.2 真实联调结果（2026-11-21，本轮）

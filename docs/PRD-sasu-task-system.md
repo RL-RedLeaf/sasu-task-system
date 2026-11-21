@@ -5,7 +5,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 文档版本 | v0.7（工程定稿稿） |
+| 文档版本 | v0.8（工程定稿稿） |
 | 状态 | 已确认（标【待校方】的参数除外） |
 | 日期 | 2026-11-21 |
 | 作者 | Spec |
@@ -24,6 +24,7 @@
 | v0.5 | 2026-11-10 | 工程定稿：①§12 补实测版本基线（Node 24.22.2 LTS、Prisma 锁 7.10.1）与三条硬约束；②新增 **§12.1 工程约定**（monorepo 目录、记账唯一入口、幂等、时区、`.env` 清单、npm scripts、Compose 形态）；③§14 M0 改为可勾选交付清单；④§11.5 可运维性细化；⑤§17 与 `parameter-decisions.md §8` 建立单向引用，避免两处维护配置表 | Spec |
 | v0.6 | 2026-11-20 | 统一认证试点落地：①§17.2 第 7 条改为「教师/管理员 SSO 试点；学生保留本地登录」；②§18.4 第 7 条标注已决策；③§18.3 补 SSO 过期数据清理任务；④明确管理员本地 break-glass 会话上限 30 分钟 | Spec |
 | v0.7 | 2026-11-21 | 教师/管理员全量 SSO：①首次登录按 `sub` JIT 建号，取消人工 `sasu_person_id` 绑定审批；②准入改为 Keycloak client roles（`task-system-teacher` / `task-system-admin`），无角色 403；③教师禁止本地密码，管理员仅 break-glass；④学生本地登录不变；⑤角色变化下次 SSO 登录同步并写审计 | Spec |
+| v0.8 | 2026-11-21 | 授权模型改为站点本地 `sso_access` 名单：①Keycloak 对 `sasu-task-system` **只认证**（`sub` / `active_persona` / `sid`），不再依赖/分配 client roles（realm 已删除对应角色与 mapper）；②准入与角色由站点 `sso_access`（`person_id` + `role` + `status`）决定，名单缺失或停用 → 403「未开通任务平台」；③新增管理端「统一认证准入名单」页与 `/api/v1/admin/sso-access` 接口（列表脱敏 / upsert / 撤销，原因必填、审计同事务）；④名单变更同步本地账号（role/status、tokenVersion+1、撤销站点会话）；⑤本地禁用账号在名单 ACTIVE 时登录即恢复；⑥不按用户名/工号/手机号/姓名匹配，不自动提升 STUDENT | Spec |
 
 ---
 
@@ -126,12 +127,13 @@ sasu 是一所 K-12 学校，日常存在大量「需要学生参与、但老师
 | 角色 | 说明 | 账号来源 |
 |---|---|---|
 | 学生（STUDENT） | 浏览任务、接单、提交、获得积分、申请提现、发起仲裁 | 管理员创建 / Excel 导入 |
-| 教师（TEACHER） | 提交任务（内容/名额/截止，**赏金由管理员定**）、查看接单、验收、留言、发起仲裁 | Keycloak 首次登录 JIT（需 `task-system-teacher`） |
-| 学校管理员（ADMIN） | 账号、**任务定价/改价**、积分池、提现、任务、纠纷、统计、配置 | Keycloak 首次登录 JIT（需 `task-system-admin`） |
+| 教师（TEACHER） | 提交任务（内容/名额/截止，**赏金由管理员定**）、查看接单、验收、留言、发起仲裁 | 站点 `sso_access` 名单（`role=TEACHER`）+ Keycloak 首次登录 JIT |
+| 学校管理员（ADMIN） | 账号、**任务定价/改价**、积分池、提现、任务、纠纷、统计、配置 | 站点 `sso_access` 名单（`role=ADMIN`）+ Keycloak 首次登录 JIT |
 
-> **不开放站点自助注册。** 学生账号由管理员创建/导入；教师/管理员必须先由
-> Keycloak 分配对应 client role，首次 SSO 登录时由站点 JIT 自动建号，
-> 不再需要站点预建账号或人工绑定 `sasu_person_id`。
+> **不开放站点自助注册。** 学生账号由管理员创建/导入；教师/管理员必须先由站点管理员
+> 在「统一认证准入名单」（`sso_access`）中登记其 `person_id` 与角色，再经 Keycloak
+> 完成 SSO 登录，由站点 JIT 自动建号。Keycloak 只认证不授权；不在站点预建账号、
+> 不人工绑定 `sasu_person_id`、不按用户名/工号/手机号/姓名匹配。
 
 ### 3.2 权限矩阵
 
@@ -653,7 +655,7 @@ if topup   > 0:  TASK_ESCROW → USER: topup（逐人 TASK_REPRICE_TOPUP）；
 | AUTH-06 | 账号禁用 | 禁用后**下一次请求**即失效（校验 `token_version`） | P0 |
 | AUTH-07 | 会话保持 | 学生本地会话 7 天；教师/管理员 SSO 应用会话 ≤30 分钟；管理员 break-glass 固定 30 分钟 | P1 |
 | AUTH-08 | 统一认证 JIT | 校验 ID token 的 `sub`（= person_id）后查找本地用户；不存在则自动建号，不按用户名/手机号匹配，不开放站点注册 | P0 |
-| AUTH-09 | Keycloak 角色准入 | 含 `task-system-admin` → 本地 `ADMIN`；否则含 `task-system-teacher` → `TEACHER`；都没有 → 403「未开通任务平台」；角色变化下次登录同步并写审计 | P0 |
+| AUTH-09 | `sso_access` 名单准入 | Keycloak 只认证；站点按 `sub` 查本地 `sso_access` 名单：不存在或状态非 `ACTIVE` → 403「未开通任务平台」；角色取名单 `role`（`TEACHER`/`ADMIN`）；名单/本地角色不一致时下次登录同步、`token_version`+1 并写审计；本地禁用账号在名单 `ACTIVE` 时登录即恢复。管理端提供名单维护接口与页面（`/api/v1/admin/sso-access`，仅 ADMIN，操作原因必填） | P0 |
 | INIT-01 | 初始化数据 | 预置 6 个任务分类 + §17 全部默认参数 | P0 |
 
 **字段（最小集）：**
@@ -1879,7 +1881,7 @@ sasu-task-system/
 | 4 | 提现现金单次/月度上限 | 单次 500 元、每月 500 元（提现启用前确认） | 校方财务 |
 | 5 | 累计发行预警线 | 累计发行 100,000 分（仅提示，不阻塞） | 校方财务 |
 | 6 | 学生毕业积分处理 | 账号冻结、保留流水，给最后一学期提现窗口 | 校方 |
-| 7 | 是否对接 SSO | 教师/管理员全量 SSO（Keycloak client role 准入 + JIT 建号）；学生保留本地登录 | 已决策（项目侧） |
+| 7 | 是否对接 SSO | 教师/管理员全量 SSO（Keycloak 只认证 + 站点 `sso_access` 名单授权 + JIT 建号）；学生保留本地登录 | 已决策（项目侧） |
 | 8 | 邮件 SMTP 账号 | 未配置则只发站内信 | 校方 IT |
 
 ---
@@ -1948,7 +1950,8 @@ sasu-task-system/
 5. 是否需要与企业/社团合作任务？若需要，发布主体如何扩展？
 6. 附件是否需要病毒扫描？（当前仅 MIME/扩展名校验）
 7. ~~是否需要与学校统一身份认证（SSO）对接？~~ 已决策：教师/管理员全量 SSO
-   （JIT + Keycloak client role 准入），学生保留本地登录；不再设人工 `sasu_person_id` 绑定审批（见 §17.2 第 7 条）。
+   （JIT + 站点本地 `sso_access` 名单授权，Keycloak 只认证不授权），学生保留本地登录；
+   不再设人工 `sasu_person_id` 绑定审批，也不在 Keycloak 分配站点 client roles（见 §17.2 第 7 条）。
 8. 管理员大额调池是否需要双人复核？
 9. 是否需要「任务模板」以降低教师提交成本？
 10. 管理员定价是否需要按分类给「建议赏金」以减少定价工作量？
