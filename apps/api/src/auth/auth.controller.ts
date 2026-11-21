@@ -1,13 +1,27 @@
-import { Body, Controller, Get, HttpCode, Post, Req, Res } from '@nestjs/common';
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Get,
+  Headers,
+  HttpCode,
+  Post,
+  Query,
+  Req,
+  Res,
+} from '@nestjs/common';
 import type { CookieOptions, Request, Response } from 'express';
 import { AuthService } from './auth.service';
 import { ChangePasswordDto, LoginDto } from './dto';
 import { COOKIE_NAME } from '../common/guards/auth.guard';
 import { CurrentUser, requestMeta, type RequestUser } from '../common/guards/current-user.decorator';
 import { Public } from '../common/guards/public.decorator';
+import { SSO_TX_COOKIE, SSO_TX_TTL_SECONDS } from './sso.config';
+import { SsoFlowError } from './sso.errors';
+import { SsoAccessError, SsoService } from './sso.service';
 
 /** 会话 Cookie：httpOnly + SameSite=Lax；PUBLIC_ORIGIN 为 https 时 Secure（PRD §11.2） */
-function sessionCookieOptions(days: number): CookieOptions {
+function sessionCookieOptions(maxAgeSeconds: number): CookieOptions {
   const origin = process.env.PUBLIC_ORIGIN?.trim().toLowerCase();
   // 无域名/无证书的临时 HTTP 试用（如 http://IP:8080）必须显式关闭 Secure，否则浏览器不保存 Cookie；
   // 正式环境把 PUBLIC_ORIGIN 配成 https:// 即可恢复 Secure。
@@ -16,14 +30,55 @@ function sessionCookieOptions(days: number): CookieOptions {
     httpOnly: true,
     sameSite: 'lax',
     secure,
-    maxAge: days * 24 * 3600 * 1000,
+    maxAge: maxAgeSeconds * 1000,
     path: '/',
   };
 }
 
+function ssoTransactionCookieOptions(secure: boolean): CookieOptions {
+  return {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure,
+    maxAge: SSO_TX_TTL_SECONDS * 1000,
+    path: '/api/v1/auth/sso',
+  };
+}
+
+const ALLOWED_SSO_ERRORS = new Set([
+  'access_denied',
+  'login_required',
+  'invalid_scope',
+  'server_error',
+  'temporarily_unavailable',
+  'invalid_state',
+  'missing_code',
+  'token_exchange_failed',
+  'invalid_id_token',
+  'invalid_logout_token',
+  'persona_required',
+  'missing_sid',
+  'not_provisioned',
+  'account_disabled',
+  'sso_failed',
+]);
+
+function loginErrorLocation(code: string): string {
+  return `/login?sso_error=${encodeURIComponent(ALLOWED_SSO_ERRORS.has(code) ? code : 'sso_failed')}`;
+}
+
+interface SsoCallbackQuery {
+  code?: string;
+  state?: string;
+  error?: string;
+}
+
 @Controller('auth')
 export class AuthController {
-  constructor(private readonly auth: AuthService) {}
+  constructor(
+    private readonly auth: AuthService,
+    private readonly sso: SsoService,
+  ) {}
 
   @Public()
   @HttpCode(200)
@@ -38,7 +93,11 @@ export class AuthController {
       dto.password,
       requestMeta(req).ip ?? 'unknown',
     );
-    res.cookie(COOKIE_NAME, result.token, sessionCookieOptions(result.expiresInDays));
+    res.cookie(
+      COOKIE_NAME,
+      result.token,
+      sessionCookieOptions(result.expiresInSeconds),
+    );
     return { user: result.user };
   }
 
@@ -48,8 +107,96 @@ export class AuthController {
     @CurrentUser() user: RequestUser,
     @Res({ passthrough: true }) res: Response,
   ) {
-    await this.auth.logout(user.id);
+    res.setHeader('Cache-Control', 'no-store');
+    let endSessionUrl: string | null = null;
+    if (user.sid) {
+      ({ endSessionUrl } = await this.sso.logout(user.id, user.sid));
+    } else {
+      await this.auth.logout(user.id);
+    }
     res.clearCookie(COOKIE_NAME, { path: '/' });
+    return { endSessionUrl };
+  }
+
+  @Public()
+  @Get('sso/status')
+  ssoStatus() {
+    return { enabled: this.sso.isEnabled };
+  }
+
+  @Public()
+  @Get('sso/start')
+  async ssoStart(@Res() res: Response) {
+    res.setHeader('Cache-Control', 'no-store');
+    const result = await this.sso.beginLogin();
+    res.cookie(
+      SSO_TX_COOKIE,
+      result.transactionToken,
+      ssoTransactionCookieOptions(result.secure),
+    );
+    return res.redirect(302, result.authorizeUrl);
+  }
+
+  @Public()
+  @Get('sso/callback')
+  async ssoCallback(
+    @Query() query: SsoCallbackQuery,
+    @Req() req: Request,
+    @Res() res: Response,
+  ) {
+    res.setHeader('Cache-Control', 'no-store');
+    res.clearCookie(SSO_TX_COOKIE, { path: '/api/v1/auth/sso' });
+    if (typeof query.error === 'string' && query.error) {
+      return res.redirect(302, loginErrorLocation(query.error));
+    }
+
+    const cookies = (req as Request & { cookies?: Record<string, unknown> }).cookies;
+    const transactionToken =
+      typeof cookies?.[SSO_TX_COOKIE] === 'string'
+        ? (cookies[SSO_TX_COOKIE] as string)
+        : undefined;
+
+    try {
+      const result = await this.sso.completeLogin({
+        code: typeof query.code === 'string' ? query.code : undefined,
+        state: typeof query.state === 'string' ? query.state : undefined,
+        transactionToken,
+        ip: requestMeta(req).ip,
+      });
+      res.cookie(
+        COOKIE_NAME,
+        result.token,
+        sessionCookieOptions(result.expiresInSeconds),
+      );
+      return res.redirect(302, '/');
+    } catch (error) {
+      if (error instanceof SsoAccessError) {
+        return res.redirect(302, loginErrorLocation(error.code));
+      }
+      if (error instanceof SsoFlowError) {
+        return res.redirect(302, loginErrorLocation(error.code));
+      }
+      throw error;
+    }
+  }
+
+  @Public()
+  @HttpCode(200)
+  @Post('backchannel-logout')
+  async backchannelLogout(
+    @Headers('content-type') contentType: string | undefined,
+    @Body('logout_token') logoutToken: string | undefined,
+  ) {
+    if (
+      typeof contentType !== 'string' ||
+      !contentType.toLowerCase().startsWith('application/x-www-form-urlencoded')
+    ) {
+      throw new BadRequestException('仅接受 application/x-www-form-urlencoded');
+    }
+    if (typeof logoutToken !== 'string' || !logoutToken || logoutToken.length > 16_384) {
+      throw new BadRequestException('缺少 logout_token');
+    }
+    await this.sso.backchannelLogout(logoutToken);
     return {};
   }
 
@@ -57,9 +204,11 @@ export class AuthController {
   me(@CurrentUser() user: RequestUser) {
     return {
       id: user.id.toString(),
+      username: user.username ?? '',
       name: user.name,
       role: user.role,
       mustChangePassword: user.mustChangePassword,
+      sso: user.sso === true,
     };
   }
 

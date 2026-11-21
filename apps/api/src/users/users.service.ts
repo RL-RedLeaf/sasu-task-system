@@ -3,8 +3,14 @@ import { PrismaService } from '../common/prisma/prisma.service';
 import { AuthService } from '../auth/auth.service';
 import { AuditService } from '../common/audit/audit.service';
 import { ApiError } from '../common/errors/api.error';
+import { SYSTEM_ACTOR_USERNAME } from '../common/system-actor';
 import { Role } from '@sasu/shared';
 import * as ExcelJS from 'exceljs';
+
+/** 列表只展示脱敏值：保留 person_id 后 6 位，避免把内部身份锚点全量下发。 */
+export function maskSasuPersonId(personId: string | null): string | null {
+  return personId ? `******${personId.slice(-6)}` : null;
+}
 
 export interface ImportRowResult {
   row: number;
@@ -41,6 +47,7 @@ export class UsersService {
     take: number;
   }) {
     const where = {
+      username: { not: SYSTEM_ACTOR_USERNAME },
       ...(query.keyword
         ? {
             OR: [
@@ -53,7 +60,7 @@ export class UsersService {
       ...(query.role ? { role: query.role } : {}),
       ...(query.status ? { status: query.status } : {}),
     };
-    const [items, total] = await Promise.all([
+    const [rows, total] = await Promise.all([
       this.prisma.user.findMany({
         where,
         orderBy: { id: 'asc' },
@@ -72,10 +79,16 @@ export class UsersService {
           violationCount: true,
           penaltyDebt: true,
           createdAt: true,
+          sasuPersonId: true,
         },
       }),
       this.prisma.user.count({ where }),
     ]);
+    const items = rows.map(({ sasuPersonId, ...row }) => ({
+      ...row,
+      ssoBound: sasuPersonId !== null,
+      sasuPersonIdMasked: maskSasuPersonId(sasuPersonId),
+    }));
     return { items, total };
   }
 

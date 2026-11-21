@@ -7,6 +7,8 @@
  *   学生 stu_demo / StuPassw0rd（李明）×2（王小红 stu_demo2 / WangPassw0rd）
  *   积分池 1000；已发布并定价的任务「图书馆搬新书上架」；一名学生已接单。
  */
+import { canRunDemoSeed, demoSeedBlockReason } from './demo-seed-guard';
+
 const BASE = process.env.DEMO_BASE ?? 'http://localhost:3000/api/v1';
 
 interface Jar {
@@ -46,6 +48,11 @@ async function login(username: string, password: string): Promise<Jar> {
 }
 
 async function main(): Promise<void> {
+  // 硬保护：demo seed 会重建 tea_demo 本地密码教师，非「本地开发 + 显式允许」一律拒绝
+  if (!canRunDemoSeed(process.env)) {
+    console.error(demoSeedBlockReason(process.env));
+    process.exit(1);
+  }
   let admin = await login('admin', 'Admin@2026');
   // 新库 admin 首登未改密会被 guard 拦截，先改密再重新登录
   const changed = await api('POST', '/auth/change-password', { oldPassword: 'Admin@2026', newPassword: 'Admin#Demo2026' }, admin);

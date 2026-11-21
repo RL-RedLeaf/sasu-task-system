@@ -12,6 +12,7 @@ import StatusTag from '@/components/StatusTag.vue';
 import EmptyState from '@/components/EmptyState.vue';
 import AppPagination from '@/components/AppPagination.vue';
 import type { TableColumnsType } from 'ant-design-vue';
+import { ssoBindingLabel } from './sso-binding-label';
 
 const auth = useAuthStore();
 /** 是否本人所在行：后端禁止自我禁用（users.service setStatus），前端直接藏入口 */
@@ -44,6 +45,7 @@ const columns: TableColumnsType = [
   { title: '角色', key: 'role', width: 90 },
   { title: '班级', key: 'className', width: 110 },
   { title: '状态', key: 'status', width: 80 },
+  { title: '统一认证', key: 'ssoBinding', width: 150 },
   { title: '违约次数', dataIndex: 'violationCount', key: 'violationCount', width: 80, align: 'center' },
   { title: '欠分', dataIndex: 'penaltyDebt', key: 'penaltyDebt', width: 80, align: 'center' },
   { title: '最后登录', key: 'lastLoginAt', width: 160 },
@@ -411,6 +413,11 @@ async function copyAllPasswords(): Promise<void> {
         <template v-if="column.key === 'role'">{{ roleLabels[record.role as string] ?? record.role }}</template>
         <template v-else-if="column.key === 'className'">{{ record.className ?? '—' }}</template>
         <template v-else-if="column.key === 'status'"><StatusTag :status="record.status" /></template>
+        <template v-else-if="column.key === 'ssoBinding'">
+          <span :class="record.ssoBound ? 'sso-bound' : 'sso-unbound'">
+            {{ ssoBindingLabel(record as UserRow) }}
+          </span>
+        </template>
         <template v-else-if="column.key === 'lastLoginAt'">{{ fmtTime(record.lastLoginAt) }}</template>
         <template v-else-if="column.key === 'action'">
           <a-button type="link" size="small" class="op-link" :disabled="operatingId !== null" @click="openEdit(record as UserRow)">编辑</a-button>
@@ -662,6 +669,14 @@ async function copyAllPasswords(): Promise<void> {
 }
 .op-warning {
   color: var(--sasu-color-warning);
+}
+.sso-bound {
+  color: var(--sasu-color-success);
+  font-size: 13px;
+}
+.sso-unbound {
+  color: var(--sasu-text-secondary);
+  font-size: 13px;
 }
 .drag-icon {
   font-size: 28px;

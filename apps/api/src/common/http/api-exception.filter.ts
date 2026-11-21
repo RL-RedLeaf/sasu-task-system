@@ -44,8 +44,9 @@ export class ApiExceptionFilter implements ExceptionFilter {
         message: Array.isArray(message) ? message.join('；') : message,
       };
     } else {
+      const requestPath = (req?.url ?? '').split('?')[0];
       this.logger.error(
-        `unhandled error on ${req?.url}: ${exception instanceof Error ? exception.stack : String(exception)}`,
+        `unhandled error on ${requestPath}: ${exception instanceof Error ? exception.stack : String(exception)}`,
       );
       body = { code: 5000, message: '服务器开小差了，请稍后重试' };
     }

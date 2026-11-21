@@ -14,6 +14,8 @@ export interface UserRow {
   violationCount: number;
   penaltyDebt: number;
   createdAt: string;
+  ssoBound: boolean;
+  sasuPersonIdMasked: string | null;
 }
 
 export const usersApi = {
@@ -54,6 +56,49 @@ export const usersApi = {
   },
   importErrors(batchId: string): Promise<{ items: { rowNum: number; reason: string }[] }> {
     return request({ method: 'GET', url: `/admin/users/import/${batchId}/errors` });
+  },
+};
+
+/** sso_access 名单行：person_id 只有脱敏值，详情接口才返回全量。 */
+export interface SsoAccessRow {
+  id: string;
+  personIdMasked: string;
+  role: 'TEACHER' | 'ADMIN';
+  status: 'ACTIVE' | 'DISABLED';
+  note: string | null;
+  createdAt: string;
+  updatedAt: string;
+  localUser: {
+    id: string;
+    username: string;
+    name: string;
+    role: string;
+    status: string;
+  } | null;
+}
+
+export interface SsoAccessDetail extends SsoAccessRow {
+  personId: string;
+}
+
+export const ssoAccessApi = {
+  list(params: Record<string, unknown>): Promise<PageData<SsoAccessRow>> {
+    return request({ method: 'GET', url: '/admin/sso-access', params });
+  },
+  detail(personId: string): Promise<SsoAccessDetail> {
+    return request({ method: 'GET', url: `/admin/sso-access/${personId}` });
+  },
+  upsert(data: {
+    personId: string;
+    role: string;
+    status: string;
+    note?: string;
+    reason: string;
+  }): Promise<{ id: string; personId: string; role: string; status: string }> {
+    return request({ method: 'PUT', url: '/admin/sso-access', data });
+  },
+  remove(personId: string, reason: string): Promise<void> {
+    return request({ method: 'DELETE', url: `/admin/sso-access/${personId}`, data: { reason } });
   },
 };
 

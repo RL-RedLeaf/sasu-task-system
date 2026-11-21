@@ -5,6 +5,9 @@ import { BellOutlined } from '@ant-design/icons-vue';
 import { labelOf } from '@sasu/shared';
 import { useAuthStore } from '@/stores/auth';
 import { useNotificationStore } from '@/stores/notification';
+import { logoutNavigation } from '@/auth/sso';
+import { message } from '@/composables/feedback';
+import type { NormalizedError } from '@/api/http';
 
 /** 学生端 / 公共页布局：白色吸顶导航 + 1200px 内容列（清爽现代风）。 */
 const auth = useAuthStore();
@@ -38,9 +41,16 @@ function isActive(name: string): boolean {
 }
 
 async function onLogout(): Promise<void> {
-  await auth.logout();
-  notify.stopPolling();
-  void router.push('/login');
+  try {
+    const endSessionUrl = await auth.logout();
+    notify.stopPolling();
+    const target = logoutNavigation(endSessionUrl);
+    if (target.kind === 'replace') window.location.replace(target.url);
+    else void router.push(target.path);
+  } catch (error) {
+    const err = error as NormalizedError;
+    message.error(err.friendlyMessage ?? '退出失败，请稍后重试');
+  }
 }
 
 if (auth.isLoggedIn) notify.startPolling();

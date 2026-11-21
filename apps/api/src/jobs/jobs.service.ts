@@ -7,6 +7,21 @@ import { NotificationService } from '../notifications/notification.service';
 import { AssignmentsService } from '../tasks/assignments.service';
 import { SettlementService } from '../tasks/settlement.service';
 
+const DAY_MS = 86_400_000;
+export const SSO_CLEANUP_DEFAULT_CRON = '0 4 * * *';
+
+/** SSO 清理调度：测试环境强制不注册，生产可显式关闭或改执行时间。 */
+export function ssoCleanupCronConfig(
+  source: NodeJS.ProcessEnv = process.env,
+): { enabled: boolean; expression: string } {
+  const rawEnabled = source.SASU_SSO_CLEANUP_ENABLED?.trim().toLowerCase();
+  const configured = rawEnabled !== 'false' && rawEnabled !== '0';
+  return {
+    enabled: source.NODE_ENV !== 'test' && configured,
+    expression: source.SASU_SSO_CLEANUP_CRON?.trim() || SSO_CLEANUP_DEFAULT_CRON,
+  };
+}
+
 /**
  * 定时任务（PRD §18.3）：GET_LOCK 防并发；任务级幂等由业务键保证。
  * 频率对齐 §18.3：关闭到期任务 5min、结算 10min、提醒每日 09:00、通知清理每日 03:00。
@@ -29,6 +44,19 @@ export class JobsService implements OnApplicationBootstrap, OnModuleDestroy {
     this.tasks.push(cron.schedule('*/10 * * * *', () => void this.withLock('settle', () => this.settleReadyTasks())));
     this.tasks.push(cron.schedule('0 9 * * *', () => void this.withLock('remind', () => this.dailyReminders())));
     this.tasks.push(cron.schedule('0 3 * * *', () => void this.withLock('cleanup', () => this.cleanupNotifications())));
+    const ssoCleanup = ssoCleanupCronConfig();
+    if (ssoCleanup.enabled) {
+      if (cron.validate(ssoCleanup.expression)) {
+        this.tasks.push(
+          cron.schedule(
+            ssoCleanup.expression,
+            () => void this.withLock('sso-cleanup', () => this.cleanupSsoState()),
+          ),
+        );
+      } else {
+        this.logger.warn(`SSO cleanup cron disabled: invalid expression ${ssoCleanup.expression}`);
+      }
+    }
     this.logger.log('scheduled jobs registered');
   }
 
@@ -249,5 +277,37 @@ export class JobsService implements OnApplicationBootstrap, OnModuleDestroy {
       where: { readAt: { not: null, lte: new Date(Date.now() - days * 86_400_000) } },
     });
     if (result.count > 0) this.logger.log(`cleaned ${result.count} read notifications`);
+  }
+
+  /**
+   * SSO 过期数据清理：
+   * - 会话到期或撤销超过 7 天才删除，保留短暂排障窗口；
+   * - jti 幂等回执到期即删除；
+   * - 任一段失败只告警，不影响 API 主流程或另一段清理。
+   */
+  async cleanupSsoState(now: Date = new Date()): Promise<void> {
+    const sessionCutoff = new Date(now.getTime() - 7 * DAY_MS);
+    try {
+      const result = await this.prisma.ssoSession.deleteMany({
+        where: {
+          OR: [
+            { expiresAt: { lt: sessionCutoff } },
+            { revokedAt: { lt: sessionCutoff } },
+          ],
+        },
+      });
+      if (result.count > 0) this.logger.log(`cleaned ${result.count} expired SSO sessions`);
+    } catch (error) {
+      this.logger.warn(`SSO sessions cleanup failed: ${String(error)}`);
+    }
+
+    try {
+      const result = await this.prisma.ssoLogoutJti.deleteMany({
+        where: { expiresAt: { lt: now } },
+      });
+      if (result.count > 0) this.logger.log(`cleaned ${result.count} expired SSO logout jtis`);
+    } catch (error) {
+      this.logger.warn(`SSO logout jti cleanup failed: ${String(error)}`);
+    }
   }
 }

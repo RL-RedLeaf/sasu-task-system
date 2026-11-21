@@ -250,7 +250,9 @@ docker compose -f deploy/docker-compose.yml logs --tail=100 mysql
 
 ## 6. 初始化数据（seed）
 
-`api` 镜像启动时只自动跑 `prisma migrate deploy`，**不会自动 seed**。没有 seed 就没有管理员账号。
+`api` 镜像启动时只自动跑 `prisma migrate deploy`，**不会自动 seed**。没有 seed 就没有
+本地初始管理员/演示账号；生产管理员也可以通过站点 `sso_access` 名单（`role=ADMIN`）
++ Keycloak SSO 首登 JIT 进入。
 
 生产镜像不带 `tsx`，seed 已在构建阶段打成单文件 `prisma/seed.cjs`：
 
@@ -265,7 +267,10 @@ seed done: categories=6, system_configs=30, system_accounts=3
 ```
 
 - seed 幂等，可重复执行；已有 ADMIN 时不会重建管理员。
-- 初始管理员：`admin / Admin@2026`，首次登录强制改密。
+- seed 的初始管理员 `admin / Admin@2026` 仅在
+  `SASU_SSO_ADMIN_LOCAL_FALLBACK=true` 时可用于本地应急登录，首次登录仍强制改密。
+- **生产首个管理员应通过 Keycloak `task-system-admin` 角色 JIT 进入**；不要把
+  seed 管理员当成日常账号，也不要在站点手工创建教师/管理员。
 - 如果提示 `Cannot find module 'prisma/seed.cjs'`，说明镜像太旧或构建失败：
 
 ```bash
@@ -281,14 +286,19 @@ docker compose -f deploy/docker-compose.yml up -d
 ## 7. 首次冒烟
 
 1. 浏览器打开 `http://<公网IP>:8080`。
-2. 用 `admin / Admin@2026` 登录，立即改密码。
-3. 检查浏览器 DevTools → Application → Cookies：
+2. 在站点「统一认证准入名单」（`/admin/sso-access`）给首个管理员登记
+   `person_id`（= Keycloak `sub`）+ `role=ADMIN`，再走「统一身份认证登录」，
+   确认 JIT 建号并进入管理控制台。
+3. 仅在 Keycloak 故障时，才按 §8.4 临时开启本地 break-glass 使用 seed 管理员。
+4. 检查浏览器 DevTools → Application → Cookies：
    - HTTP 试用：Cookie 不应带 `Secure`（带 `Secure` 会导致登录后立刻 401）。
    - HTTPS 正式：Cookie 应带 `Secure`。
-4. 管理端创建/导入教师、学生账号（建议先用假数据）。
-5. 走一遍：教师发任务 → 管理员定价 → 学生接单/提交 → 教师验收 → 积分到账。
-6. 上传一个 <20MB 附件（Nginx 限制 25m；PRD 单文件 ≤20MB）。
-7. 检查 `/healthz`、`docker compose ps`、`docker compose logs --tail=50 api`。
+5. 管理端只创建/导入学生账号（建议先用假数据）；教师/管理员在站点 `sso_access`
+   名单登记（Keycloak 不承载站点授权）。
+6. 走一遍：教师 SSO 首登（JIT）→ 教师发任务 → 管理员定价 → 学生本地登录接单/提交 →
+   教师验收 → 积分到账。
+7. 上传一个 <20MB 附件（Nginx 限制 25m；PRD 单文件 ≤20MB）。
+8. 检查 `/healthz`、`docker compose ps`、`docker compose logs --tail=50 api`。
 
 ---
 
@@ -349,6 +359,42 @@ docker builder prune -f
 ```
 
 不要清理 `sasu-task-system_*` 数据卷。
+
+### 8.4 统一认证 break-glass（仅故障手册）
+
+`deploy/.env` 中的 `SASU_SSO_ADMIN_LOCAL_FALLBACK` 生产默认必须为 `false`。
+只有 Keycloak 故障、需要管理员应急进入后台时，才按故障手册临时改为 `true` 并重启
+`api`；操作完成后立即改回 `false` 并再次重启。该开关只放行 `ADMIN` 的本地密码登录，
+会话上限固定 30 分钟；学生本地登录不受影响。
+
+日常账号开通（2026-11-21 起：站点本地 `sso_access` 名单，Keycloak 只认证）：
+
+- **新增教师/管理员：在站点管理端「统一认证准入名单」（`/admin/sso-access`）登记其
+  `person_id`（= Keycloak `sub`，UUID）、角色与状态；无需在站点预建号。**
+- 名单中不存在或状态为停用的用户登录站点会收到 403「未开通任务平台」；不要在站点改
+  `sasu_person_id`、不要手工提升角色、也不要按用户名/工号/手机号加名单。
+- 撤权：在名单中停用或撤销该 `person_id`；其本地账号同时禁用、站点会话立即撤销。
+  需要连 Keycloak 会话一起切断时，再在 Keycloak 执行 Sign out（站点残留 ≤1800 秒）。
+- **禁用是粘性的**：用户管理页禁用、或名单停用/撤销导致的本地 `DISABLED`，都不会在
+  登录时被自动恢复（SSO 登录 403 `account_disabled`）；唯一恢复入口是把
+  `sso_access` 改回 `ACTIVE`（同事务恢复本地账号并撤销旧站点会话）。
+- 不要给任何用户分配 `sasu-task-system` 的 client roles（角色与 mapper 已从 realm 删除），
+  也不要重建 `task-system-client-roles` mapper。
+
+> **首次上线 / 升级后必须执行一次**：旧版本签发的教师/管理员本地 Cookie 仍按 7 天有效，
+> 教师切换到 SSO 后必须让旧本地会话立即失效。
+> ```sql
+> UPDATE users SET token_version = token_version + 1 WHERE role IN ('TEACHER', 'ADMIN');
+> ```
+> 该语句会强制所有教师/管理员重新登录；管理员重新登录后走 SSO 或 break-glass，
+> 教师只能走 SSO。
+
+**本次已执行记录（2026-11-21，本地 `sasu_dev`）**：
+①上午采用测试库整库重建（`DROP/CREATE` → migrate → seed → 仅补 `stu_pilot`），
+重建后旧教师计数为 0，**无需** bump；
+②下午追加迁移 `20261121100000_sso_access`（只新增 `sso_access` 表，未触碰
+`users` 既有行），库内无教师/管理员存量（仅 `admin` + `stu_pilot`），同样
+**无需** bump。生产/保留库切换到含本迁移的版本时仍需执行并记录时间与操作人。
 
 ---
 
@@ -446,6 +492,9 @@ docker run --rm \
 - [ ] 轻量防火墙只放行 22 + 应用端口；3306/3000 不对外。
 - [ ] SSH 使用密钥；禁用密码登录（`PasswordAuthentication no`）；22 尽量限制来源 IP。
 - [ ] 首次登录后修改 `admin` 密码；删除/禁用演示账号。
+- [ ] 教师/管理员只在站点 `sso_access` 名单登记（`/admin/sso-access`）；
+      站点不保留人工绑定入口，`sasu_person_id` 仅由 JIT 写入；
+      Keycloak 侧不分配站点 client roles（已从 realm 删除）。
 - [ ] 正式环境使用 HTTPS；`PUBLIC_ORIGIN=https://...`；Nginx 上 80 → 443。
 - [ ] 备份拷出服务器并验证可恢复；备份文件加密/限权。
 - [ ] 阿里云快照 + CloudMonitor 磁盘/内存告警。

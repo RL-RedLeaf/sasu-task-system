@@ -69,6 +69,7 @@
       ]
     },
     "moduleNameMapper": {
+      "^(\\.{1,2}/.*)\\.js$": "$1",
       "^@sasu/shared$": "<rootDir>/../../packages/shared/src/index.ts"
     }
   }

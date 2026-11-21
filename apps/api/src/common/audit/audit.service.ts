@@ -29,25 +29,32 @@ export class AuditService {
 
   async log(input: AuditInput): Promise<void> {
     try {
-      await this.prisma.auditLog.create({
-        data: {
-          actorId: input.actorId,
-          actorRole: input.actorRole,
-          action: input.action,
-          targetType: input.targetType,
-          targetId: input.targetId ?? null,
-          before: toJsonObject(input.before) ?? Prisma.JsonNull,
-          after: toJsonObject(input.after) ?? Prisma.JsonNull,
-          reason: input.reason,
-          ip: input.ip,
-          userAgent: input.userAgent?.slice(0, 255),
-          requestId: input.requestId,
-        },
-      });
+      await this.prisma.auditLog.create({ data: auditData(input) });
     } catch (error) {
       this.logger.error(`audit log failed for ${input.action}: ${String(error)}`);
     }
   }
+
+  /** 必须与业务写操作同事务的审计；失败会连带业务写入回滚。 */
+  async logTx(tx: Prisma.TransactionClient, input: AuditInput): Promise<void> {
+    await tx.auditLog.create({ data: auditData(input) });
+  }
+}
+
+function auditData(input: AuditInput) {
+  return {
+    actorId: input.actorId,
+    actorRole: input.actorRole,
+    action: input.action,
+    targetType: input.targetType,
+    targetId: input.targetId ?? null,
+    before: toJsonObject(input.before) ?? Prisma.JsonNull,
+    after: toJsonObject(input.after) ?? Prisma.JsonNull,
+    reason: input.reason,
+    ip: input.ip,
+    userAgent: input.userAgent?.slice(0, 255),
+    requestId: input.requestId,
+  };
 }
 
 function toJsonObject(value: unknown): Prisma.InputJsonValue | null {

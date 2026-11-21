@@ -25,7 +25,7 @@ import { parsePage } from '../common/http/pagination';
 import { PrismaService } from '../common/prisma/prisma.service';
 
 export class CreateUserDto {
-  @IsString() @IsNotEmpty() @MaxLength(32) username!: string;
+  @IsString() @IsNotEmpty() @MaxLength(64) username!: string;
   @IsString() @IsNotEmpty() @MaxLength(32) name!: string;
   @IsIn(['STUDENT', 'TEACHER', 'ADMIN']) role!: Role;
   @IsOptional() @IsString() @MaxLength(64) className?: string;
