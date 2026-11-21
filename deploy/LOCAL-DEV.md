@@ -107,9 +107,10 @@ VALUES ('<测试教师 person_id>', 'TEACHER', 'ACTIVE', '本地联调', NULL);
 
 ## 4. 未验证项
 
-- 真实浏览器（而非脚本 Cookie 罐）完成 JIT、名单变更同步与管理页操作；`T_res` 已由
-  脚本实测（≈0.61 秒，见 `deploy/SSO-KEYCLOAK.md` §7.2），浏览器路径未复测。
-- 反向代理/Nginx access log 的实际脱敏效果。
+- ~~真实浏览器（而非脚本 Cookie 罐）完成 JIT、名单变更同步与管理页操作~~
+  （2026-11-21 下午已在真实浏览器补测全矩阵并达标，含 T_res=0.78 秒，见
+  `docs/Phase1-统一认证试点验收报告.md` 与 `SSO-KEYCLOAK.md` §7.3）。
+- 反向代理/Nginx access log 的实际脱敏效果（`deploy/nginx.conf` 已静态核对，未实测）。
 
 ### 4.1 本轮联调后的库状态（2026-11-21）
 

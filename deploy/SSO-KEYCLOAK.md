@@ -1,7 +1,7 @@
 # Keycloak 统一认证试点接入说明
 
 > 上级文档：`README.md`  
-> 版本：v0.3  
+> 版本：v0.4  
 > 日期：2026-11-21
 
 ## 1. 范围与边界
@@ -238,10 +238,12 @@ access_log /var/log/nginx/access.log sasu_safe;
 
 ## 7. 未覆盖项
 
-- 真实浏览器 authorization code 回跳、跨域 Cookie、代理头与 HTTPS 行为未联调。
+- ~~真实浏览器 authorization code 回跳、跨域 Cookie、代理头与 HTTPS 行为未联调~~
+  （2026-11-21 真实浏览器已完成：本机 HTTP 链路全矩阵通过，见 §7.3；HTTPS/代理仍属上线前事项）。
 - `sso_access` 名单联动、JIT 首登、名单角色变更同步、并发首登唯一约束的
   **真实 MySQL + Keycloak + 浏览器**演练结果见 §7.2；未列出的项仍为未实测。
-- Keycloak 后端通道登出的实际投递、5 秒时限与管理员三种踢人动作未实测。
+- ~~Keycloak 后端通道登出的实际投递、5 秒时限与管理员三种踢人动作未实测~~
+  （2026-11-21 已实测动作 A + L3 投递 + T_res=0.78 秒，见 §7.3；动作 B/C 仍未实测）。
 - 学生端未来若迁移到 Keycloak，需要重新评审 persona、学籍号与未成年人保护边界，不能直接复用本期教师映射。
 
 ### 7.1 真实联调发现（2026-11-21）
@@ -302,6 +304,21 @@ access_log /var/log/nginx/access.log sasu_safe;
 
 仍未实测（不写为结论）：
 
-- 真实浏览器（非脚本 Cookie 罐）下的 UI 流程、跨域 Cookie 与 HTTPS 行为。
+- ~~真实浏览器（非脚本 Cookie 罐）下的 UI 流程、跨域 Cookie 与 HTTPS 行为~~
+  （UI 流程已于同日下午在真实浏览器补测，见 §7.3；跨域 Cookie 与 HTTPS 仍属上线前事项）。
 - 反向代理 Nginx access log 的实际脱敏效果。
 - 审计失败整体回滚仅由单测覆盖（真实环境无法在不破坏审计表的前提下注入）。
+
+### 7.3 真实浏览器验收（2026-11-21，本轮）
+
+在 §7.2 同拓扑上补齐真实浏览器（Playwright，按场景隔离上下文）验收，16 场景全过；
+动作 A 踢人 **T_res（HTTP）=0.78 秒、T_res（DB）=0.593 秒**（≤5 秒达标），L3 backchannel
+实际到达站点并落 `sso_logout_jtis`。完整矩阵、T_res 口径、脚本 e2e 19/20 的唯一 FAIL
+（backchannel 偶发延迟 ≈124.5 秒，dev/H2 多会话投递，需 prod 模式复核）与证据清单见
+**`docs/Phase1-统一认证试点验收报告.md`**。浏览器端结论摘要：
+
+- break-glass、名单维护（脱敏展示/原因必填/审计）、无名单友好 403、JIT、重复登录、
+  角色变更旧会话 401、粘性禁用与唯一恢复入口、学生本地登录、教师本地密码拒绝、
+  ADMIN fallback 关/开两态，全部与 §2 契约一致；
+- L1 登出后 Keycloak 免密直通消失（重登需密码），证明 end_session 确已终结 Keycloak 会话；
+- `sasu_token` 实测 `httpOnly` + `SameSite=Lax`，TTL=1800 秒；HTTP 下无 `Secure` 属预期。

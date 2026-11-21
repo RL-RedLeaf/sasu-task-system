@@ -44,6 +44,7 @@ pnpm dev            # 同时启动 web(5173) 与 api(3000)
 
 单机 Docker Compose 部署（阿里云轻量 2C4G / 域名与备案 / 备份恢复 / 故障排查）见 **`deploy/RUNBOOK.md`**。
 教师/管理员 Keycloak 统一认证试点（映射、环境变量、L1+L3 登出边界）见 **`deploy/SSO-KEYCLOAK.md`**。
+Phase 1 统一认证试点验收（合并基线、浏览器矩阵、T_res、下一阶段建议）见 **`docs/Phase1-统一认证试点验收报告.md`**。
 
 ## 常用命令
 

@@ -148,10 +148,11 @@ apps/web/components.d.ts
 # 上传与备份挂载目录（本地开发）
 /data
 
-# Docs: 只跟踪两份项目基线，其余保持 local-only
+# Docs: 只跟踪项目基线与验收报告，其余保持 local-only
 docs/*
 !docs/PRD-sasu-task-system.md
 !docs/parameter-decisions.md
+!docs/Phase1-统一认证试点验收报告.md
 
 
 # 本地 UI 打磨工作区（对比稿/截图，不入库）
