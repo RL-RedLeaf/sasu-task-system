@@ -257,3 +257,44 @@ access_log /var/log/nginx/access.log sasu_safe;
 `keycloak/realm/README.md`），`SasuUserAdapter` 保持只读。
 
 ### 7.2 真实联调结果（2026-11-21，本轮）
+
+环境：便携 MySQL 8.0.45（`sasu_dev`，`prisma migrate deploy` 含 `sso_access`）+ 站点 API
+（`nest start`，`SASU_SSO_*` 指向临时 Keycloak）+ Keycloak 26.0.7/H2（8082，导入本轮
+清理后的 realm）+ 4A broker（PGlite，18080，播种教师 person）。脚本化跑完整 OIDC
+授权码流程（授权码 + PKCE + Cookie 罐），矩阵来自 4A 仓库
+`scripts/e2e-task-system-site.ts`（**20/20 PASS**，另含本地登录与踢人项）：
+
+| 用例 | 结果 |
+|---|---|
+| 站点 SSO 开关 `GET /sso/status` | PASS（enabled=true） |
+| 名单无该 person_id → 登录 | PASS：302 `/login?sso_error=not_provisioned`，**未建号** |
+| 名单 TEACHER + 首次 SSO 登录 | PASS：JIT 建号（username=sub、role=TEACHER、随机不可用密码），`/auth/me` 返回 TEACHER、`sso=true` |
+| 重复登录 | PASS：users 计数不变，首个会话不被撤销 |
+| 名单 ADMIN | PASS：JIT 为 ADMIN |
+| 名单列表（仅 ADMIN） | PASS：只下发 `personIdMasked`（后 6 位），响应无 person_id 全量字段；教师会话访问返回 403 |
+| 名单角色 TEACHER→ADMIN | PASS：本地 role 同步 + tokenVersion+1 + 审计 `USER_SSO_ACCESS_ROLE`；**旧会话下一次请求 401**；下次登录按 ADMIN 进入 |
+| 名单停用 DISABLED | PASS：本地账号 DISABLED、站点会话撤销、旧请求 403、登录 302 not_provisioned |
+| 名单恢复 ACTIVE | PASS：登录即重新启用并进入（role 随名单） |
+| 名单撤销 DELETE | PASS：行删除 + 本地账号禁用 + 登录 403 |
+| 学生本地登录 | PASS（stu_pilot） |
+| 教师本地密码登录 | PASS：拒绝（422） |
+| 管理员本地登录 fallback=false | PASS：422「管理员本地登录未开启」 |
+| 管理员本地登录 fallback=true | PASS：200，JWT TTL=1800 秒，首登强制改密（break-glass 语义） |
+| 管理员动作 A（Keycloak 全会话终止）→ 站点 | PASS：**T_res ≈ 0.61 秒**（HTTP 下一次请求 401；`sso_sessions.revoked_at` 确认 1.03 秒），≤5 秒达标 |
+| L3 backchannel logout | PASS：`sso_logout_jtis` 落 1 行（幂等回执） |
+| L1 站点登出 | PASS：撤销 sid、清 Cookie、返回 Keycloak end_session URL |
+
+环境注意事项（复跑必读）：
+
+- realm 的回调 / 登出回跳 / **backchannel logout URL 必须指向站点 API 本体**
+  （联调拓扑为 `http://127.0.0.1:3000`）；指向未启动的 Vite dev server 会让 L3
+  永远投递不到站点。
+- API 进程内缓存了 `__system__` 系统 actor 的 id；联调中途清库（删 users）会让
+  JIT 审计 FK 失败（500）。**清库后必须重启 API 再跑**。
+- Keycloak `start-dev` 不接受 `--optimized`（`kc build` 后直接 `start-dev` 即可）。
+
+仍未实测（不写为结论）：
+
+- 真实浏览器（非脚本 Cookie 罐）下的 UI 流程、跨域 Cookie 与 HTTPS 行为。
+- 反向代理 Nginx access log 的实际脱敏效果。
+- 审计失败整体回滚仅由单测覆盖（真实环境无法在不破坏审计表的前提下注入）。

@@ -107,5 +107,21 @@ VALUES ('<测试教师 person_id>', 'TEACHER', 'ACTIVE', '本地联调', NULL);
 
 ## 4. 未验证项
 
-- 真实浏览器（而非脚本）完成 JIT、角色变更同步、管理员踢人后的 `T_res` 秒数。
+- 真实浏览器（而非脚本 Cookie 罐）完成 JIT、名单变更同步与管理页操作；`T_res` 已由
+  脚本实测（≈0.61 秒，见 `deploy/SSO-KEYCLOAK.md` §7.2），浏览器路径未复测。
 - 反向代理/Nginx access log 的实际脱敏效果。
+
+### 4.1 本轮联调后的库状态（2026-11-21）
+
+联调在 `sasu_dev` 上产生过 JIT 教师/管理员账号与名单行；收尾已清理，恢复为
+`admin` + `stu_pilot`（`stu_pilot` 密码本轮重置为 `StuPassw0rd`，仅供本地回归，
+不是真实凭据）。清理口径：
+
+```sql
+DELETE FROM sso_sessions; DELETE FROM audit_logs; DELETE FROM sso_access;
+DELETE FROM sso_logout_jtis;
+DELETE FROM users WHERE sasu_person_id IS NOT NULL OR username='__system__';
+```
+
+**清库后必须重启 API**：API 进程内缓存 `__system__` 的 actor id，库被外部清空后
+JIT 审计会因 FK 失败而 500。
