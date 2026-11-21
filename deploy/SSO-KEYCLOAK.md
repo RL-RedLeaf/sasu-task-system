@@ -222,3 +222,17 @@ access_log /var/log/nginx/access.log sasu_safe;
 - JIT 首登、client role 变更同步、并发首登唯一约束尚未在真实 Keycloak + MySQL + 浏览器环境演练。
 - Keycloak 后端通道登出的实际投递、5 秒时限与管理员三种踢人动作未实测。
 - 学生端未来若迁移到 Keycloak，需要重新评审 persona、学籍号与未成年人保护边界，不能直接复用本期教师映射。
+
+### 7.1 真实联调发现（2026-11-21）
+
+在临时 Keycloak 26.0.7 + H2（端口 8082）+ 4A PGlite broker 上已跑通：
+
+- 授权码 + PKCE 登录页、教师 persona 选择、token 交换；
+- ID token `sub` 等于 broker 的 `person_id`，`active_persona=staff`，`sid` 存在；
+- 无 client role 时站点回调落到 `/login?sso_error=not_provisioned`，未 JIT 建号。
+
+**阻塞**：Keycloak 对联邦用户只读。Admin API 分配 `task-system-teacher` 返回
+`unknown_error`，Keycloak 日志为
+`SasuUserAdapter$ReadOnlyStorageException: SASU federated user storage is read-only`，
+因此真实 ID token 的 `roles` 为空。该问题属于 4A SPI / Keycloak 角色映射边界，
+修好前不能把“教师 JIT 登录成功”写成实测结论；站点不得为通过联调而放宽 client role 准入。
