@@ -29,6 +29,9 @@ const SETTINGS: SsoSettings = {
   redirectUri: 'https://tasks.test/api/v1/auth/sso/callback',
   postLogoutRedirectUri: 'https://tasks.test/login',
   adminLocalFallback: false,
+  adminBaseUrl: null,
+  adminClientId: null,
+  adminClientSecret: null,
 };
 const config = { settings: SETTINGS } as SsoConfigService;
 const keyPair = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -275,6 +278,8 @@ function makeSsoService(db: ReturnType<typeof makeDb>): SsoService {
   return new SsoService(db.prisma as never, jwt, config, verifier, audit);
 }
 
+const keycloakAdmin = { isConfigured: () => true, deleteSession: jest.fn(async () => 'deleted') };
+
 function makeUsersService(db: ReturnType<typeof makeDb>): UsersService {
   const auth = new AuthService(
     db.prisma as never,
@@ -282,7 +287,7 @@ function makeUsersService(db: ReturnType<typeof makeDb>): UsersService {
     { getInt: jest.fn(async (_key: string, fallback: number) => fallback) } as never,
     config,
   );
-  return new UsersService(db.prisma as never, auth, new AuditService(db.prisma as never));
+  return new UsersService(db.prisma as never, auth, new AuditService(db.prisma as never), keycloakAdmin as never);
 }
 
 /** 完整 OIDC 登录：ID token 无 roles 声明，准入由 sso_access 行决定 */

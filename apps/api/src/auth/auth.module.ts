@@ -5,6 +5,7 @@ import { AuthService } from './auth.service';
 import { SsoConfigService } from './sso.config';
 import { SsoService } from './sso.service';
 import { SsoTokenVerifierService } from './sso-token-verifier.service';
+import { KeycloakAdminClient } from './keycloak-admin.service';
 
 @Module({
   imports: [
@@ -17,7 +18,7 @@ import { SsoTokenVerifierService } from './sso-token-verifier.service';
     }),
   ],
   controllers: [AuthController],
-  providers: [AuthService, SsoConfigService, SsoTokenVerifierService, SsoService],
-  exports: [AuthService, SsoConfigService, JwtModule],
+  providers: [AuthService, SsoConfigService, SsoTokenVerifierService, SsoService, KeycloakAdminClient],
+  exports: [AuthService, SsoConfigService, KeycloakAdminClient, JwtModule],
 })
 export class AuthModule {}

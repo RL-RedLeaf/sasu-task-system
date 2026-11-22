@@ -13,7 +13,7 @@ describe('用户列表 · 统一认证只读展示', () => {
         count: jest.fn().mockResolvedValue(2),
       },
     };
-    const service = new UsersService(prisma as never, {} as never, { log: jest.fn() } as never);
+    const service = new UsersService(prisma as never, {} as never, { log: jest.fn() } as never, {} as never);
 
     const { items } = await service.list({
       page: 1,
@@ -31,7 +31,7 @@ describe('用户列表 · 统一认证只读展示', () => {
   });
 
   it('人工绑定/解绑入口已下线', () => {
-    const service = new UsersService({} as never, {} as never, {} as never);
+    const service = new UsersService({} as never, {} as never, {} as never, {} as never);
     expect(
       (service as unknown as Record<string, unknown>).bindSsoPersonId,
     ).toBeUndefined();

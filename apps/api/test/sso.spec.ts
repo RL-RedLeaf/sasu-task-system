@@ -40,6 +40,9 @@ const SETTINGS: SsoSettings = {
   redirectUri: 'https://tasks.test/api/v1/auth/sso/callback',
   postLogoutRedirectUri: 'https://tasks.test/login',
   adminLocalFallback: false,
+  adminBaseUrl: null,
+  adminClientId: null,
+  adminClientSecret: null,
 };
 
 const config = { settings: SETTINGS } as SsoConfigService;

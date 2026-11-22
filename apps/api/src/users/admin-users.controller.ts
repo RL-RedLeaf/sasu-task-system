@@ -43,6 +43,10 @@ export class SetStatusDto {
   @IsOptional() @IsString() @MaxLength(255) reason?: string;
 }
 
+export class RevokeSessionsDto {
+  @IsString() @IsNotEmpty() @MaxLength(255) reason!: string;
+}
+
 interface UploadedExcel {
   buffer: Buffer;
   originalname: string;
@@ -106,6 +110,27 @@ export class AdminUsersController {
   @Post(':id/enable')
   async enable(@CurrentUser() user: RequestUser, @Param('id') id: string, @Req() req: Request) {
     return this.users.setStatus({ id: user.id, role: user.role }, BigInt(id), false, undefined, {
+      ...requestMeta(req),
+      userAgent: req.headers['user-agent'] as string | undefined,
+    });
+  }
+
+  /**
+   * 管理员踢出该用户全部会话（PRD AUTH-10）：逐 sid 调 Keycloak 动作 B + 本地全撤销
+   * + tokenVersion+1。partial=true 表示部分会话在 Keycloak 侧撤销失败（不谎报全部成功）；
+   * 响应不缓存（no-store）。Keycloak 26.0.7 动作 A 多会话 BC 只投 1/4，不走动作 A。
+   */
+  @HttpCode(200)
+  @Post(':id/revoke-sessions')
+  async revokeSessions(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+    @Body() dto: RevokeSessionsDto,
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    res.setHeader('Cache-Control', 'no-store');
+    return this.users.revokeSessions({ id: user.id, role: user.role }, BigInt(id), dto.reason, {
       ...requestMeta(req),
       userAgent: req.headers['user-agent'] as string | undefined,
     });

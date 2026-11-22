@@ -21,6 +21,10 @@ export interface Env {
   SASU_SSO_REDIRECT_URI: string | null;
   SASU_SSO_POST_LOGOUT_REDIRECT_URI: string | null;
   SASU_SSO_ADMIN_LOCAL_FALLBACK: boolean;
+  /** 管理员逐会话踢人（动作 B）的 Keycloak Admin 三元组；可选配置，kick 时缺失则 fail closed。 */
+  SASU_SSO_ADMIN_BASE_URL: string | null;
+  SASU_SSO_ADMIN_CLIENT_ID: string | null;
+  SASU_SSO_ADMIN_CLIENT_SECRET: string | null;
 }
 
 export class EnvValidationError extends Error {
@@ -121,6 +125,10 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
     problems.push('SASU_SSO_ID_TOKEN_KEY 长度不足 32 字节');
   }
   const ssoRedirectUri = httpUrl(source, 'SASU_SSO_REDIRECT_URI', problems);
+  // 管理员逐会话踢人（动作 B）专用 Admin 三元组：可选；kick 时缺失则 fail closed。
+  const ssoAdminBaseUrl = httpUrl(source, 'SASU_SSO_ADMIN_BASE_URL', problems);
+  const ssoAdminClientId = text(source, 'SASU_SSO_ADMIN_CLIENT_ID');
+  const ssoAdminClientSecret = text(source, 'SASU_SSO_ADMIN_CLIENT_SECRET');
   const ssoPostLogoutRedirectUri = httpUrl(
     source,
     'SASU_SSO_POST_LOGOUT_REDIRECT_URI',
@@ -166,5 +174,8 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
     SASU_SSO_REDIRECT_URI: ssoRedirectUri,
     SASU_SSO_POST_LOGOUT_REDIRECT_URI: ssoPostLogoutRedirectUri,
     SASU_SSO_ADMIN_LOCAL_FALLBACK: ssoAdminLocalFallback,
+    SASU_SSO_ADMIN_BASE_URL: ssoAdminBaseUrl,
+    SASU_SSO_ADMIN_CLIENT_ID: ssoAdminClientId,
+    SASU_SSO_ADMIN_CLIENT_SECRET: ssoAdminClientSecret,
   };
 }
