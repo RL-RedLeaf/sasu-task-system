@@ -1,10 +1,12 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { PrismaService } from '../common/prisma/prisma.service';
 import { AuthService } from '../auth/auth.service';
+import { KeycloakAdminClient } from '../auth/keycloak-admin.service';
 import { AuditService } from '../common/audit/audit.service';
 import { ApiError } from '../common/errors/api.error';
 import { SYSTEM_ACTOR_USERNAME } from '../common/system-actor';
 import { Role } from '@sasu/shared';
+import { HttpStatusByCode, ErrorCode } from '@sasu/shared';
 import * as ExcelJS from 'exceljs';
 
 /** 列表只展示脱敏值：保留 person_id 后 6 位，避免把内部身份锚点全量下发。 */
@@ -35,6 +37,7 @@ export class UsersService {
     private readonly prisma: PrismaService,
     private readonly auth: AuthService,
     private readonly audit: AuditService,
+    private readonly keycloakAdmin: KeycloakAdminClient,
   ) {}
 
   async list(query: {
@@ -184,6 +187,72 @@ export class UsersService {
       ...meta,
     });
     return {};
+  }
+
+  /**
+   * 管理员踢出该用户全部会话（PRD AUTH-09 / Phase 1 BC 缓解）：
+   * 逐 sid 调 Keycloak 动作 B（DELETE /admin/realms/{realm}/sessions/{sid}）。
+   * 不走动作 A：Keycloak 26.0.7 动作 A 多会话 backchannel 只投 1 个、其余丢失
+   * （dev/H2 与 prod/MySQL 均复现，见 4A Keycloak联调记录 §2.6）。
+   * 无论 Keycloak 侧成败，都在事务内本地撤销全部 sso_sessions 并 tokenVersion+1，
+   * 保证站点侧立即失效；Keycloak 侧成败只决定其他应用的会话是否同步终止。
+   */
+  async revokeSessions(
+    operator: { id: bigint; role: Role },
+    targetId: bigint,
+    reason: string | undefined,
+    meta: { ip?: string; requestId?: string; userAgent?: string },
+  ): Promise<{ revoked: number; failed: number; partial: boolean; tResSeconds: number }> {
+    if (!reason) throw ApiError.of('VALIDATION_FAILED', '踢出全部会话必须填写原因');
+    // fail closed：Admin client 未配置时拒绝执行，避免本地撤销了、Keycloak 会话还活着。
+    if (!this.keycloakAdmin.isConfigured()) {
+      throw ApiError.of('FORBIDDEN', '会话终止服务未配置（SASU_SSO_ADMIN_* 三项必填），已拒绝执行');
+    }
+    const target = await this.prisma.user.findUnique({ where: { id: targetId } });
+    if (!target) throw ApiError.of('VALIDATION_FAILED', '用户不存在');
+    const sessions = await this.prisma.ssoSession.findMany({
+      where: { userId: targetId, revokedAt: null },
+      select: { sid: true },
+      orderBy: { id: 'asc' },
+    });
+    const t0 = Date.now();
+    let revoked = 0;
+    let failed = 0;
+    for (const s of sessions) {
+      const result = await this.keycloakAdmin.deleteSession(s.sid);
+      // deleted / not-found 均按 Keycloak 侧成功计（not-found = 会话已消失）
+      if (result === 'failed') failed += 1;
+      else revoked += 1;
+    }
+    const tResSeconds = Math.round(((Date.now() - t0) / 1000) * 100) / 100;
+    await this.prisma.$transaction(async (tx) => {
+      await tx.ssoSession.updateMany({
+        where: { userId: targetId, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+      await tx.user.update({
+        where: { id: targetId },
+        data: { tokenVersion: { increment: 1 } }, // 下一次请求即失效（PRD AUTH-06）
+      });
+      await this.audit.logTx(tx, {
+        actorId: operator.id,
+        actorRole: operator.role,
+        action: 'USER_REVOKE_SESSIONS',
+        targetType: 'USER',
+        targetId,
+        reason,
+        before: { activeSessions: sessions.length },
+        after: {
+          revoked,
+          failed,
+          sessionCount: sessions.length,
+          // sid 脱敏：只留前 8 位，审计不落完整会话标识
+          sids: sessions.map((s) => `${s.sid.slice(0, 8)}…`),
+        },
+        ...meta,
+      });
+    });
+    return { revoked, failed, partial: failed > 0, tResSeconds };
   }
 
   async import(

@@ -34,6 +34,10 @@ export const usersApi = {
   enable(id: string): Promise<void> {
     return request({ method: 'POST', url: `/admin/users/${id}/enable` });
   },
+  /** 管理员踢出该用户全部会话：逐 sid 调 Keycloak 动作 B + 本地全撤销（PRD AUTH-09）。 */
+  revokeSessions(id: string, reason: string): Promise<{ revoked: number; failed: number; partial: boolean; tResSeconds: number }> {
+    return request({ method: 'POST', url: `/admin/users/${id}/revoke-sessions`, data: { reason } });
+  },
   resetPassword(id: string): Promise<{ initialPassword: string }> {
     return request({ method: 'POST', url: `/admin/users/${id}/reset-password` });
   },

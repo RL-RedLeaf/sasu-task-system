@@ -276,6 +276,40 @@ async function enableUser(row: UserRow): Promise<void> {
   }
 }
 
+// ---------- 踢出全部会话（Keycloak 动作 B 逐 sid + 本地全撤销） ----------
+async function revokeSessions(row: UserRow): Promise<void> {
+  let reason: string;
+  try {
+    reason = (
+      await prompt({
+        title: `踢出 ${row.name} 的全部会话`,
+        message:
+          '将逐会话终止该用户的统一认证会话（Keycloak 动作 B）并撤销站点本地会话，其在其他应用的登录也将同步失效。请填写原因（必填）。',
+        placeholder: '请输入踢出原因',
+        validate: (v: string) => (v && v.trim() ? true : '踢出原因不能为空'),
+        danger: true,
+        okText: '确认踢出',
+      })
+    ).trim();
+  } catch {
+    return;
+  }
+  operatingId.value = row.id;
+  try {
+    const res = await usersApi.revokeSessions(row.id, reason);
+    if (res.partial) {
+      message.warning(`已踢出 ${res.revoked} 个会话，${res.failed} 个在认证服务侧失败（站点本地已全部撤销），耗时 ${res.tResSeconds}s`);
+    } else {
+      message.success(`已踢出全部会话（${res.revoked} 个），耗时 ${res.tResSeconds}s`);
+    }
+    void load();
+  } catch (e) {
+    if (e !== 'cancel' && e !== 'close') message.error(errMsg(e));
+  } finally {
+    operatingId.value = null;
+  }
+}
+
 // ---------- 重置密码 ----------
 async function resetPassword(row: UserRow): Promise<void> {
   try {
@@ -452,6 +486,17 @@ async function copyAllPasswords(): Promise<void> {
             @click="resetPassword(record as UserRow)"
           >
             重置密码
+          </a-button>
+          <a-button
+            v-if="record.ssoBound"
+            type="link"
+            size="small"
+            class="op-link op-danger"
+            :loading="operatingId === record.id"
+            :disabled="operatingId !== null"
+            @click="revokeSessions(record as UserRow)"
+          >
+            踢出会话
           </a-button>
         </template>
       </template>
