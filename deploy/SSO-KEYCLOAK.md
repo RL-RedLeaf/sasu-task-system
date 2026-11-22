@@ -138,6 +138,27 @@ break-glass 保留。
 | `SASU_SSO_REDIRECT_URI` | 必须与 realm 登记值逐字符一致 |
 | `SASU_SSO_POST_LOGOUT_REDIRECT_URI` | 必须与 realm 的 post logout URI 一致 |
 | `SASU_SSO_ADMIN_LOCAL_FALLBACK` | 默认 `false`；仅 `ADMIN` 可用本地密码 break-glass |
+| `SASU_SSO_ADMIN_BASE_URL` | 管理员踢人（动作 B）用 Keycloak 根地址（如 `https://sso.example.edu.cn`，与 issuer 同主机）。可选配置，未配置时踢人接口 fail closed |
+| `SASU_SSO_ADMIN_CLIENT_ID` | 管理员踢人专用 Admin client，固定 `sasu-task-system-admin`（service account，`view-users` + `manage-users`，与 OIDC 登录 client 分离，见 4A `keycloak/realm/README.md`） |
+| `SASU_SSO_ADMIN_CLIENT_SECRET` | 上述 client 的 secret（realm 占位符 `${SASU_SITE_ADMIN_CLIENT_SECRET}`），仅服务端注入 |
+
+### 管理员踢出全部会话（PRD AUTH-09，2026-11-22 新增）
+
+- 端点：`POST /api/v1/admin/users/:id/revoke-sessions`，body `{ reason }`（必填），
+  仅 `ADMIN`；响应 `Cache-Control: no-store`。
+- 行为：查该用户全部 active `sso_sessions` → **逐 sid 调 Keycloak 动作 B**
+  （`DELETE /admin/realms/{realm}/sessions/{sid}`，404 视为已消失计成功）→
+  事务内本地撤销全部 `sso_sessions` + `tokenVersion+1` + 审计
+  `USER_REVOKE_SESSIONS`（`after.sids` 只存前 8 位脱敏）→
+  返回 `{ revoked, failed, partial, tResSeconds }`。
+- **为什么不走动作 A**：Keycloak 26.0.7 的 `POST users/{id}/logout`（动作 A）在同一
+  用户多会话时 backchannel logout 只投 1 个、其余丢失且无重试，dev/H2 与 prod/MySQL
+  均复现（4A `docs/Keycloak联调记录.md` §2.6）；动作 B 逐 sid 定向撤销可靠。
+- **partial 语义**：`failed > 0` 时 `partial=true`，前端以 warning 展示；无论 Keycloak
+  侧成败，站点本地会话一律全部撤销（下一次请求即 401），Keycloak 侧成败只决定
+  其他应用的会话是否同步终止。不谎报全部成功。
+- Admin client 凭据缓存至 `exp-30s`；Keycloak 重启/换实例后首个 401 会清缓存重取并
+  重试一次（自愈），仍失败才如实报 `failed`。
 
 ### 管理员 break-glass（仅故障手册临时开启）
 

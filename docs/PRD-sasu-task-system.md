@@ -25,6 +25,7 @@
 | v0.6 | 2026-11-20 | 统一认证试点落地：①§17.2 第 7 条改为「教师/管理员 SSO 试点；学生保留本地登录」；②§18.4 第 7 条标注已决策；③§18.3 补 SSO 过期数据清理任务；④明确管理员本地 break-glass 会话上限 30 分钟 | Spec |
 | v0.7 | 2026-11-21 | 教师/管理员全量 SSO：①首次登录按 `sub` JIT 建号，取消人工 `sasu_person_id` 绑定审批；②准入改为 Keycloak client roles（`task-system-teacher` / `task-system-admin`），无角色 403；③教师禁止本地密码，管理员仅 break-glass；④学生本地登录不变；⑤角色变化下次 SSO 登录同步并写审计 | Spec |
 | v0.8 | 2026-11-21 | 授权模型改为站点本地 `sso_access` 名单：①Keycloak 对 `sasu-task-system` **只认证**（`sub` / `active_persona` / `sid`），不再依赖/分配 client roles（realm 已删除对应角色与 mapper）；②准入与角色由站点 `sso_access`（`person_id` + `role` + `status`）决定，名单缺失或停用 → 403「未开通任务平台」；③新增管理端「统一认证准入名单」页与 `/api/v1/admin/sso-access` 接口（列表脱敏 / upsert / 撤销，原因必填、审计同事务）；④名单变更同步本地账号（role/status、tokenVersion+1、撤销站点会话）；⑤本地禁用账号在名单 ACTIVE 时登录即恢复；⑥不按用户名/工号/手机号/姓名匹配，不自动提升 STUDENT；⑦补记（同日修订）：⑤作废——本地 `users.status=DISABLED` 为**粘性**，登录不自动恢复（403 `account_disabled`），唯一恢复入口是名单改回 `ACTIVE`（AUTH-09 已同步修订） | Spec |
+| v0.9 | 2026-11-22 | 管理员踢出全部会话（AUTH-10）：①新增 `POST /api/v1/admin/users/:id/revoke-sessions`（仅 ADMIN、reason 必填、no-store）；②逐 sid 调 Keycloak 动作 B + 事务内本地撤销全部 `sso_sessions` + `tokenVersion`+1 + 审计（sid 脱敏前 8 位）；③响应 `{ revoked, failed, partial, tResSeconds }`，partial 不谎报全部成功；④不走动作 A（Keycloak 26.0.7 多会话 BC 只投 1/4，见 4A Keycloak联调记录 §2.6）；⑤Admin client `sasu-task-system-admin` 与 OIDC 登录 client 分离，`SASU_SSO_ADMIN_*` 三元组可选配置、kick 时缺失 fail closed；⑥UsersView 增加「踢出会话」按钮（二次确认 + reason） | Spec |
 
 ---
 
@@ -656,6 +657,7 @@ if topup   > 0:  TASK_ESCROW → USER: topup（逐人 TASK_REPRICE_TOPUP）；
 | AUTH-07 | 会话保持 | 学生本地会话 7 天；教师/管理员 SSO 应用会话 ≤30 分钟；管理员 break-glass 固定 30 分钟 | P1 |
 | AUTH-08 | 统一认证 JIT | 校验 ID token 的 `sub`（= person_id）后查找本地用户；不存在则自动建号，不按用户名/手机号匹配，不开放站点注册 | P0 |
 | AUTH-09 | `sso_access` 名单准入 | Keycloak 只认证；站点按 `sub` 查本地 `sso_access` 名单：不存在或状态非 `ACTIVE` → 403「未开通任务平台」；角色取名单 `role`（`TEACHER`/`ADMIN`）；名单/本地角色不一致时下次登录同步（仅 ACTIVE 账号）、`token_version`+1 并写审计。**本地 `users.status=DISABLED` 是粘性的**：登录不自动恢复（403 `account_disabled`），唯一恢复入口是管理员把名单改回 `ACTIVE`（同事务恢复账号、`token_version`+1、撤销旧会话）。管理端提供名单维护接口与页面（`/api/v1/admin/sso-access`，仅 ADMIN，操作原因必填） | P0 |
+| AUTH-10 | 管理员踢出该用户全部会话 | 管理员（仅 ADMIN）可对任一用户发起「踢出全部会话」：站点查该用户全部 active `sso_sessions` 后**逐 sid 调 Keycloak 动作 B**（`DELETE /admin/realms/{realm}/sessions/{sid}`；404 = 会话已消失，计成功），随后在事务内本地撤销全部 `sso_sessions`、`token_version`+1、写审计（`USER_REVOKE_SESSIONS`，`after.sids` 仅存前 8 位脱敏）。Keycloak 侧部分失败时返回 `partial=true`（不谎报全部成功），本地撤销不受影响。**不走动作 A**：Keycloak 26.0.7 在同一用户多会话时动作 A 的 backchannel logout 只投 1 个、其余丢失且无重试（dev/H2 与 prod/MySQL 均复现，4A `Keycloak联调记录 §2.6`）。Admin API 凭据使用独立 service account client `sasu-task-system-admin`（view-users + manage-users，与 OIDC 登录 client 分离），`SASU_SSO_ADMIN_BASE_URL/CLIENT_ID/CLIENT_SECRET` 未配置时接口 fail closed（403，不做本地撤销） | P0 |
 | INIT-01 | 初始化数据 | 预置 6 个任务分类 + §17 全部默认参数 | P0 |
 
 **字段（最小集）：**

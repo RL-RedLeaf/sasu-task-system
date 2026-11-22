@@ -116,7 +116,7 @@ export class AdminUsersController {
   }
 
   /**
-   * 管理员踢出该用户全部会话（PRD AUTH-09）：逐 sid 调 Keycloak 动作 B + 本地全撤销
+   * 管理员踢出该用户全部会话（PRD AUTH-10）：逐 sid 调 Keycloak 动作 B + 本地全撤销
    * + tokenVersion+1。partial=true 表示部分会话在 Keycloak 侧撤销失败（不谎报全部成功）；
    * 响应不缓存（no-store）。Keycloak 26.0.7 动作 A 多会话 BC 只投 1/4，不走动作 A。
    */

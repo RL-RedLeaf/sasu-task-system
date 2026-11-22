@@ -190,7 +190,7 @@ export class UsersService {
   }
 
   /**
-   * 管理员踢出该用户全部会话（PRD AUTH-09 / Phase 1 BC 缓解）：
+   * 管理员踢出该用户全部会话（PRD AUTH-10 / Phase 1 BC 缓解）：
    * 逐 sid 调 Keycloak 动作 B（DELETE /admin/realms/{realm}/sessions/{sid}）。
    * 不走动作 A：Keycloak 26.0.7 动作 A 多会话 backchannel 只投 1 个、其余丢失
    * （dev/H2 与 prod/MySQL 均复现，见 4A Keycloak联调记录 §2.6）。
