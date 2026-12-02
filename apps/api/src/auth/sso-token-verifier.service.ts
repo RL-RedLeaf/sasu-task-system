@@ -121,7 +121,7 @@ export class SsoTokenVerifierService {
     }
 
     const key = await this.keyFor(header.kid, errorCode);
-    let valid = false;
+    let valid: boolean;
     try {
       valid = verify(
         'RSA-SHA256',

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue';
-import { confirm, message, prompt } from '@/composables/feedback';
+import { message, prompt } from '@/composables/feedback';
 import type { NormalizedError } from '@/api/http';
 import { ssoAccessApi, type SsoAccessRow } from '@/api/admin';
 import PageHeader from '@/components/PageHeader.vue';
@@ -11,7 +11,6 @@ import type { TableColumnsType } from 'ant-design-vue';
 import {
   roleLabels,
   roleOptions,
-  statusLabels,
   statusOptions,
   toUpsertPayload,
   validateAccessFields,
